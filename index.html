@@ -2113,7 +2113,11 @@ function calcularAnalise() {
   const valMin = calcValorizacaoMinima(im, anos);
 
   // Comparação CDI: quanto renderia o custo total aplicado no CDI pelo mesmo período
-  const rendimentoCDI = custoTotal * (Math.pow(1 + cdiAnual / 100, anosInvestidos) - 1);
+  // Cada desembolso rende CDI a partir do próprio mês até a venda (não o custo inteiro desde o 1º dia)
+  const IR_CDI = 0.15; // alíquota de IR para aplicações acima de 2 anos
+  const rendimentoCDIBruto = fluxoInv.reduce((s, f) =>
+    s + f.valor * (Math.pow(1 + cdiAnual / 100, Math.max(0, mesIndex(mesVenda) - mesIndex(f.mes)) / 12) - 1), 0);
+  const rendimentoCDI = rendimentoCDIBruto * (1 - IR_CDI);
   const lucroLiquidoVsRenda = lucro - rendimentoCDI;
   const cdiMelhor = lucroLiquidoVsRenda < 0;
 
@@ -2209,8 +2213,9 @@ function calcularAnalise() {
           <div class="fw-600 text-mono ${lucro >= 0 ? 'color-success' : 'color-danger'}" style="font-size:16px">${fmtBRL(lucro)}</div>
         </div>
         <div>
-          <div class="metric-label">Rendimento CDI (${cdiAnual}%/a.a. × ${Math.floor(anosInvestidos)}a ${Math.round((anosInvestidos%1)*12)}m)</div>
+          <div class="metric-label">Rendimento CDI líquido de IR (${cdiAnual}%/a.a.)</div>
           <div class="fw-600 text-mono color-warn" style="font-size:16px">${fmtBRL(rendimentoCDI)}</div>
+          <div style="font-size:11px;color:var(--text3)">bruto: ${fmtBRL(rendimentoCDIBruto)} · IR ${IR_CDI * 100}%</div>
         </div>
       </div>
       <div style="padding:14px 16px;border-radius:var(--radius-sm);background:${cdiMelhor ? 'var(--warning-light)' : 'var(--success-light)'}">
@@ -2220,7 +2225,7 @@ function calcularAnalise() {
             : `🏠 O imóvel superou o CDI em ${fmtBRL(lucroLiquidoVsRenda)} neste cenário.`}
         </div>
         <div style="font-size:12px;color:var(--text2);margin-top:4px">
-          Comparação considera ${fmtPct(cdiAnual)}/a.a. de CDI bruto por ${mesesInvestidos} meses. Ajuste a taxa abaixo conforme o CDI atual.
+          Cada desembolso rende ${fmtPct(cdiAnual)}/a.a. de CDI a partir do mês em que saiu até a venda, com IR de ${IR_CDI * 100}%. O lucro do imóvel não desconta corretagem nem IR sobre ganho de capital.
         </div>
       </div>
     </div>`;
