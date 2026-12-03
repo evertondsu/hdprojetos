@@ -470,6 +470,11 @@ function fmtPct(n, decimals = 1) {
   if (n == null || isNaN(n)) return '—';
   return n.toFixed(decimals) + '%';
 }
+// Percentual com sinal explícito: +5.0% / -5.0% (nunca "+-")
+function fmtPctSinal(n, decimals = 1) {
+  if (n == null || isNaN(n)) return '—';
+  return (n > 0 ? '+' : '') + fmtPct(n, decimals);
+}
 function parseBRL(s) {
   if (!s) return 0;
   return parseFloat(s.toString().replace(/[^\d,.-]/g, '').replace(',', '.')) || 0;
@@ -2869,15 +2874,18 @@ function renderMetas() {
     function plRealLinha(r) { return r.ano === anoAtual ? plAtual : r.plReal; }
     lt.forEach(function(row, i) {
       var plRealRow = plRealLinha(row);
-      var gap = plRealRow != null ? plRealRow - row.metaPL : null;
-      var prevPL = i > 0 ? (plRealLinha(lt[i-1]) || lt[i-1].metaPL) : plAtual;
-      var crescNec = prevPL > 0 ? ((row.metaPL - prevPL) / prevPL) * 100 : 0;
+      var temMeta = row.metaPL > 0;
+      var gap = temMeta && plRealRow != null ? plRealRow - row.metaPL : null;
+      // Base do crescimento: último ano anterior com PL real ou meta preenchida
+      var prevPL = plAtual;
+      for (var j = i - 1; j >= 0; j--) { var pv = plRealLinha(lt[j]) || lt[j].metaPL; if (pv > 0) { prevPL = pv; break; } }
+      var crescNec = temMeta && prevPL > 0 ? ((row.metaPL - prevPL) / prevPL) * 100 : null;
       var isAtual = row.ano === anoAtual;
       var isFuturo = row.ano > anoAtual;
       var rowBg = isAtual ? 'background:var(--accent-light)' : '';
       html += '<tr style="'+rowBg+'">'
         +'<td style="font-weight:600">'+(isAtual?'<span class="tag tag-info">'+row.ano+' ←</span>':row.ano)+'</td>'
-        +'<td class="td-right td-mono"><span id="mt-meta-'+row.ano+'" onclick="mEditarCelula('+row.ano+',\'metaPL\')" style="cursor:pointer;text-decoration:underline dotted">'+fmtBRL(row.metaPL)+'</span></td>'
+        +'<td class="td-right td-mono"><span id="mt-meta-'+row.ano+'" onclick="mEditarCelula('+row.ano+',\'metaPL\')" style="cursor:pointer;text-decoration:underline dotted">'+(temMeta?fmtBRL(row.metaPL):'<span style="color:var(--text3)">—</span>')+'</span></td>'
         +'<td class="td-right td-mono">'
         +(isFuturo
           ? '<span style="color:var(--text3)">—</span>'
@@ -2887,7 +2895,7 @@ function renderMetas() {
         +'</td>'
         +'<td class="td-right td-mono">'+(gap!=null?'<span style="color:'+(gap>=0?'var(--success)':'var(--danger)')+'">'+( gap>=0?'+':'')+fmtBRL(gap)+'</span>':'<span style="color:var(--text3)">—</span>')+'</td>'
         +'<td class="td-right td-mono"><span id="mt-aporte-'+row.ano+'" onclick="mEditarCelula('+row.ano+',\'aporte\')" style="cursor:pointer;text-decoration:underline dotted">'+(row.aporte>0?fmtBRL(row.aporte):'<span style="color:var(--text3)">Definir</span>')+'</span></td>'
-        +'<td class="td-right td-mono" style="color:'+(crescNec>30?'var(--danger)':crescNec>15?'var(--warning)':'var(--success)')+'">'+( i===0?'Base':'+'+fmtPct(crescNec))+'</td>'
+        +'<td class="td-right td-mono" style="color:'+(crescNec==null?'var(--text3)':crescNec>30?'var(--danger)':crescNec>15?'var(--warning)':'var(--success)')+'">'+( i===0?'Base':fmtPctSinal(crescNec))+'</td>'
         +'<td><button class="btn btn-ghost btn-sm" data-ano="'+row.ano+'" onclick="mRemoverAno(this.dataset.ano)">✕</button></td>'
         +'</tr>';
     });
