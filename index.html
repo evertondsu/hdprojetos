@@ -45,6 +45,12 @@
   .gist-status { font-size: 11px; color: rgba(255,255,255,0.5); display: flex; align-items: center; gap: 6px; }
   .gist-dot { width: 6px; height: 6px; border-radius: 50%; background: #6ee7b7; }
   .gist-dot.off { background: rgba(255,255,255,0.3); }
+  .gist-dot.pendente { background: #fbbf24; }
+  .gist-dot.erro { background: #f87171; }
+  .aviso-nuvem { display: flex; align-items: flex-start; gap: 12px; background: #FDECEA; color: var(--danger); border-bottom: 1px solid #f3c2bc; padding: 10px 28px; font-size: 13px; flex-shrink: 0; }
+  .aviso-nuvem.hidden { display: none; }
+  .aviso-nuvem span { flex: 1; }
+  .aviso-nuvem button { background: none; border: none; color: var(--danger); cursor: pointer; font-size: 14px; padding: 0 4px; }
 
   .main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
   .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0 28px; height: 56px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
@@ -269,6 +275,10 @@
       <span class="topbar-title" id="page-title">Painel consolidado</span>
       <div class="topbar-actions" id="topbar-actions"></div>
     </div>
+    <div class="aviso-nuvem hidden" id="aviso-nuvem" role="alert">
+      <span id="aviso-nuvem-texto"></span>
+      <button type="button" onclick="fecharAvisoNuvem()" aria-label="Fechar aviso">✕</button>
+    </div>
     <div class="content" id="content"></div>
   </div>
 </div>
@@ -296,19 +306,45 @@ let state = {
 };
 
 // ─── PERSISTENCE ─────────────────────────────────────────────────────────────
-function saveLocal() {
-  localStorage.setItem('patrimonio_state', JSON.stringify(state));
+// Fonte única dos dados: o Gist (patrimonio.json). Nada é lido ou gravado no
+// navegador. O token fica só em memória, durante a sessão.
+// gistCarregado: só fica true depois de um loadGist bem-sucedido. Enquanto for
+// false, o saveGist não grava (evita sobrescrever o Gist com estado vazio).
+let gistCarregado = false;
+let gistSituacao = 'off'; // off | ok | salvando | erro-load | erro-save
+let _filaSave = Promise.resolve();
+
+// Remove dados antigos que versões anteriores gravavam no navegador (incluía o token).
+function limparArmazenamentoLocal() {
+  try { localStorage.removeItem('patrimonio_state'); } catch(e) {}
 }
 
-function loadLocal() {
-   s = localStorage.getItem('patrimonio_state');
-  if (s) {
-    try { state = { ...state, ...JSON.parse(s) }; } catch(e) {}
-  }
+function mostrarAvisoNuvem(texto) {
+  const el = document.getElementById('aviso-nuvem');
+  const t = document.getElementById('aviso-nuvem-texto');
+  if (!el || !t) { alert(texto); return; }
+  t.textContent = texto;
+  el.classList.remove('hidden');
+}
+
+function fecharAvisoNuvem() {
+  const el = document.getElementById('aviso-nuvem');
+  if (el) el.classList.add('hidden');
 }
 
 async function saveGist() {
-  if (!state.gistToken || !state.gistId) return;
+  if (!state.gistToken || !state.gistId) {
+    gistSituacao = 'erro-save';
+    updateGistStatus();
+    mostrarAvisoNuvem('Alteração NÃO salva: sem conexão com a nuvem. Faça login novamente.');
+    return false;
+  }
+  if (!gistCarregado) {
+    gistSituacao = 'erro-load';
+    updateGistStatus();
+    mostrarAvisoNuvem('Alteração NÃO salva: os dados da nuvem não foram carregados. Use "Carregar do Gist" em Configurações ou recarregue a página.');
+    return false;
+  }
   const data = {
     imoveis: state.imoveis,
     lancamentos: state.lancamentos,
@@ -318,16 +354,30 @@ async function saveGist() {
     historicoPL: state.historicoPL,
     metas: state.metas
   };
+  const body = JSON.stringify({ files: { 'patrimonio.json': { content: JSON.stringify(data, null, 2) } } });
+  gistSituacao = 'salvando';
+  updateGistStatus();
   try {
-    await fetch(`https://api.github.com/gists/${state.gistId}`, {
+    const r = await fetch('https://api.github.com/gists/' + state.gistId, {
       method: 'PATCH',
-      headers: { Authorization: `token ${state.gistToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ files: { 'patrimonio.json': { content: JSON.stringify(data, null, 2) } } })
+      headers: { Authorization: 'token ' + state.gistToken, 'Content-Type': 'application/json' },
+      body: body
     });
-  } catch(e) { console.error('Gist save error', e); }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    gistSituacao = 'ok';
+    updateGistStatus();
+    return true;
+  } catch(e) {
+    console.error('Gist save error', e);
+    gistSituacao = 'erro-save';
+    updateGistStatus();
+    mostrarAvisoNuvem('Alteração NÃO salva na nuvem (' + e.message + '). Tente novamente; ao recarregar a página essa alteração será perdida.');
+    return false;
+  }
 }
 
 async function loadGist() {
+  gistCarregado = false;
   if (!state.gistToken || !state.gistId) {
     console.warn('loadGist: token ou gistId ausente', { token: !!state.gistToken, gistId: state.gistId });
     return false;
@@ -338,6 +388,8 @@ async function loadGist() {
     });
     if (!r.ok) {
       console.error('loadGist: erro HTTP', r.status, r.statusText);
+      gistSituacao = 'erro-load';
+      updateGistStatus();
       return false;
     }
     const gist = await r.json();
@@ -351,12 +403,16 @@ async function loadGist() {
       if(data.meta)state.meta=data.meta;
       if(data.historicoPL)state.historicoPL=data.historicoPL;
       if(data.metas)state.metas=data.metas;
-      saveLocal();
     }
+    gistCarregado = true;
+    gistSituacao = 'ok';
+    fecharAvisoNuvem();
     updateGistStatus();
     return true;
   } catch(e) {
     console.error('loadGist: exceção', e);
+    gistSituacao = 'erro-load';
+    updateGistStatus();
     return false;
   }
 }
@@ -379,19 +435,30 @@ async function createGist(token) {
 function updateGistStatus() {
   const dot = document.getElementById('gist-dot');
   const txt = document.getElementById('gist-status-text');
-  if (state.gistToken && state.gistId) {
-    dot.classList.remove('off');
-    txt.textContent = 'Gist conectado';
-  } else {
+  if (!dot || !txt) return;
+  dot.classList.remove('off', 'pendente', 'erro');
+  if (!state.gistToken || !state.gistId) {
     dot.classList.add('off');
-    txt.textContent = 'Gist desconectado';
+    txt.textContent = 'Nuvem desconectada';
+  } else if (gistSituacao === 'erro-load' || !gistCarregado) {
+    dot.classList.add('erro');
+    txt.textContent = 'Falha ao carregar da nuvem';
+  } else if (gistSituacao === 'erro-save') {
+    dot.classList.add('erro');
+    txt.textContent = 'Falha ao salvar na nuvem';
+  } else if (gistSituacao === 'salvando') {
+    dot.classList.add('pendente');
+    txt.textContent = 'Salvando na nuvem...';
+  } else {
+    txt.textContent = 'Salvo na nuvem';
   }
 }
 
-// ─── SAVE (local + gist) ─────────────────────────────────────────────────────
+// ─── SAVE (somente nuvem) ────────────────────────────────────────────────────
+// Os saves entram em fila para que o último estado seja sempre o último gravado.
 function save() {
-  saveLocal();
-  saveGist();
+  _filaSave = _filaSave.then(saveGist, saveGist);
+  return _filaSave;
 }
 
 // ─── FORMATTERS ──────────────────────────────────────────────────────────────
@@ -402,6 +469,11 @@ function fmtBRL(n) {
 function fmtPct(n, decimals = 1) {
   if (n == null || isNaN(n)) return '—';
   return n.toFixed(decimals) + '%';
+}
+// Percentual com sinal explícito: +5.0% / -5.0% (nunca "+-")
+function fmtPctSinal(n, decimals = 1) {
+  if (n == null || isNaN(n)) return '—';
+  return (n > 0 ? '+' : '') + fmtPct(n, decimals);
 }
 function parseBRL(s) {
   if (!s) return 0;
@@ -427,11 +499,39 @@ function validarValor(val, campo, opts = {}) {
   if (val > max) return `${campo} parece muito alto — verifique`;
   return null;
 }
-function fmtDate(d) {
-  if (!d) return '—';
-  const [y, m] = d.split('-');
-  return `${m}/${y}`;
+// Normaliza datas de mês para AAAA-MM. Aceita AAAA-MM, AAAA-MM-DD, DD/MM/AAAA e MM/AAAA.
+// Retorna '' se não reconhecer. Só converte na leitura; não altera o dado gravado.
+function normalizarMes(v) {
+  const s = String(v == null ? '' : v).trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})(-\d{1,2})?$/);
+  if (m) return m[1] + '-' + m[2].padStart(2, '0');
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (m) return m[3] + '-' + m[2].padStart(2, '0');
+  m = s.match(/^(\d{1,2})\/(\d{4})$/);
+  if (m) return m[2] + '-' + m[1].padStart(2, '0');
+  return '';
 }
+// Mês de início do imóvel: início do financiamento, senão data de aquisição, senão mês atual
+function mesInicioImovel(imovel) {
+  return normalizarMes(imovel && imovel.financiamento && imovel.financiamento.dataInicio)
+    || normalizarMes(imovel && imovel.dataAquisicao) || getMesAtual();
+}
+function fmtDate(d) {
+  const n = normalizarMes(d);
+  if (!n) return '—';
+  const [y, m] = n.split('-');
+  return m + '/' + y;
+}
+// Sem dia de vencimento cadastrado, uma parcela só está em atraso a partir do
+// mês seguinte ao do vencimento. mesKey no formato AAAA-MM.
+function parcelaEmAtraso(mesKey) {
+  return !!mesKey && mesKey < getMesAtual();
+}
+function fmtMesKey(mesKey) {
+  const p = String(mesKey || '').split('-');
+  return p.length >= 2 ? p[1] + '/' + p[0] : '—';
+}
+
 function monthsBetween(d1, d2) {
   const a = new Date(d1), b = new Date(d2);
   return (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth());
@@ -443,6 +543,27 @@ function monthsBetween(d1, d2) {
 
 function isConstrutora(imovel) {
   return imovel.financiamento?.tipo === 'construtora';
+}
+
+// Juros compensatórios em % AO MÊS (1 = 1% a.m.; 0,04 = 0,04% a.m.). Vazio = 1% a.m.
+// Retorna a taxa decimal (0,01 para 1% a.m.). Usado só em projeções, nunca no saldo devedor.
+var JUROS_COMP_ALERTA = 0.5; // % a.m. acima do qual pedimos confirmação
+function jurosCompPct(fin) {
+  const raw = fin ? fin.jurosCompensatorios : null;
+  const v = (raw == null || raw === '') ? 1 : parseFloat(raw);
+  return isNaN(v) || v < 0 ? 0 : v;
+}
+function taxaJurosCompMensal(fin) { return jurosCompPct(fin) / 100; }
+function confirmarJurosAltos(v) {
+  if (!(v > JUROS_COMP_ALERTA)) return true;
+  return confirm('Juros compensatórios de ' + v + '% ao mês (≈ ' + fmtPct((Math.pow(1 + v / 100, 12) - 1) * 100) + ' ao ano). ' +
+    'O valor é lido em % ao mês: 1 = 1% a.m. Confirma?');
+}
+
+// Parcela mensal estimada (construtora). 0/vazio = não cadastrada: não projeta nada.
+function parcelaEstimadaConstrutora(fin) {
+  const v = parseFloat(fin && fin.parcelaMensalEstimada);
+  return v > 0 ? v : 0;
 }
 
 function calcParcelaSAC(saldo, taxaMensal, prazoMeses) {
@@ -491,10 +612,10 @@ function gerarAmortizacaoConstrutora(imovel) {
   const valorContrato = fin.valorContrato || imovel.precoAquisicao || 0;
   const entrada = fin.entrada || 0;
   const prazoMeses = fin.prazoMeses || 0;
-  const taxaMensal = (fin.jurosCompensatorios != null && fin.jurosCompensatorios !== '' ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
-  const inicio = new Date((fin.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
+  const taxaMensal = taxaJurosCompMensal(fin);
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const pagas = imovel.parcelasMensaisPagas || {};
-  const parcelaProjEstimada = fin.parcelaMensalEstimada || (valorContrato / Math.max(prazoMeses, 1));
+  const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
 
   // Mapa de especiais por mês
   const especiaisPorMes = {};
@@ -535,7 +656,7 @@ function calcSaldoAtual(imovel) {
   if (!imovel.financiamento) return 0;
   if (isConstrutora(imovel)) return calcSaldoAtualConstrutora(imovel);
   const rows = gerarAmortizacao(imovel);
-  const inicio = new Date((imovel.financiamento?.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const hoje = getHoje();
   const pagas = imovel.parcelasMensaisPagas || {};
   let saldo = imovel.financiamento?.saldoDevedor || 0;
@@ -550,16 +671,25 @@ function calcSaldoAtual(imovel) {
   return saldo;
 }
 
-// Saldo atual: recalcula do zero, mês a mês, até hoje
-// - Meses pagos: abate valor real do boleto + especiais pagas
-// - Meses não pagos mas já vencidos: aplica juros + desconta estimativa
+// Saldo devedor real (usado no PL, endividamento, metas e alertas):
+// contrato - entrada - parcelas mensais pagas - parcelas especiais pagas.
+// Parcelas não pagas NUNCA abatem o saldo.
 function calcSaldoAtualConstrutora(imovel) {
   const fin = imovel.financiamento;
   const valorContrato = fin.valorContrato || imovel.precoAquisicao || 0;
+  return Math.max(0, valorContrato - calcTotalPagoConstrutora(imovel));
+}
+
+// Saldo projetado até o mês atual (apenas informativo, nunca entra no PL):
+// - Meses pagos: abate valor real do boleto + especiais pagas
+// - Meses não pagos já vencidos: aplica juros + desconta estimativa, como se tivessem sido pagos
+function calcSaldoProjetadoConstrutora(imovel) {
+  const fin = imovel.financiamento;
+  const valorContrato = fin.valorContrato || imovel.precoAquisicao || 0;
   const entrada = fin.entrada || 0;
-  const taxaMensal = (fin.jurosCompensatorios != null && fin.jurosCompensatorios !== '' ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
-  const parcelaProjEstimada = fin.parcelaMensalEstimada || (valorContrato / Math.max(fin.prazoMeses || 1, 1));
-  const inicio = new Date((fin.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
+  const taxaMensal = taxaJurosCompMensal(fin);
+  const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const hoje = getHoje();
   const pagas = imovel.parcelasMensaisPagas || {};
   const prazoMeses = fin.prazoMeses || 0;
@@ -607,7 +737,7 @@ function calcTotalPagoConstrutora(imovel) {
 function calcTotalJurosPagos(imovel, ateData) {
   if (isConstrutora(imovel)) return { totalJuros: 0, totalParcelas: calcTotalPagoConstrutora(imovel) };
   const rows = gerarAmortizacao(imovel);
-  const inicio = new Date(imovel.financiamento?.dataInicio || imovel.dataAquisicao);
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const ate = new Date(ateData || getHoje());
   let totalJuros = 0, totalParcelas = 0;
   rows.forEach((r, i) => {
@@ -620,7 +750,7 @@ function calcTotalJurosPagos(imovel, ateData) {
 // Retorna parcelas mensais para o fluxo de caixa (pagas e projetadas)
 function getParcelasMensaisFluxo(imovel) {
   const rows = gerarAmortizacao(imovel);
-  const inicio = new Date((imovel.financiamento?.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const pagas = imovel.parcelasMensaisPagas || {};
   return rows.map((r, i) => {
     const d = new Date(inicio); d.setMonth(d.getMonth() + i);
@@ -637,21 +767,44 @@ function getParcelasMensaisFluxo(imovel) {
   });
 }
 
-function calcCustoTotalAcumulado(imovel) {
-  const aqs = imovel.precoAquisicao || 0;
-  const { totalParcelas } = calcTotalJurosPagos(imovel);
-  const lancamentos = (state.lancamentos || [])
+function calcDespesasImovel(imovel) {
+  return (state.lancamentos || [])
     .filter(l => l.imovelId === imovel.id && l.tipo === 'saida')
     .reduce((s, l) => s + (l.valor || 0), 0);
-  const especiais = (imovel.parcelasEspeciais || []).reduce((s, p) => s + p.valor, 0);
-  return aqs + totalParcelas + lancamentos + especiais;
+}
+
+// Desembolsado até hoje (dinheiro que efetivamente saiu):
+// - construtora: entrada + mensais pagas + especiais pagas + despesas
+// - banco: entrada + parcelas até hoje + despesas
+// - sem financiamento: preço de aquisição + despesas
+function calcCustoTotalAcumulado(imovel) {
+  const despesas = calcDespesasImovel(imovel);
+  if (!imovel.financiamento) return (imovel.precoAquisicao || 0) + despesas;
+  if (isConstrutora(imovel)) return calcTotalPagoConstrutora(imovel) + despesas;
+  const { totalParcelas } = calcTotalJurosPagos(imovel);
+  return (imovel.financiamento.entrada || 0) + totalParcelas + despesas;
+}
+
+// Custo total do investimento: valor do contrato (ou preço de aquisição) + despesas.
+// Não soma entrada nem parcelas, que já fazem parte do contrato.
+function calcCustoInvestimento(imovel) {
+  const fin = imovel.financiamento;
+  const base = (fin && isConstrutora(imovel) ? fin.valorContrato : 0) || imovel.precoAquisicao || 0;
+  return base + calcDespesasImovel(imovel);
 }
 
 function calcValorizacaoMinima(imovel, anos) {
-  const custo = calcCustoTotalAcumulado(imovel);
+  const custo = calcCustoInvestimento(imovel);
   const vm = imovel.valorMercado || imovel.precoAquisicao || 0;
   if (!anos || anos <= 0 || !custo || !vm) return null;
   return (Math.pow(custo / vm, 1 / anos) - 1) * 100;
+}
+
+// Texto único da valorização mínima (cards, lista do Painel e Análise)
+function textoValorizacaoMinima(val) {
+  if (val === null || val === undefined || isNaN(val)) return '—';
+  if (val <= 0) return '0%/a.a. (já cobre o custo)';
+  return '+' + fmtPct(val) + '/a.a.';
 }
 
 function calcPatrimonioLiquido() {
@@ -697,13 +850,9 @@ function renderDashboard() {
   const pl = totalVM - totalDivida;
   const endiv = totalVM > 0 ? (totalDivida / totalVM) * 100 : 0;
 
-  const mesAtual = getMesAtual();
-  const saidasMes = (state.lancamentos || [])
-    .filter(l => l.mes === mesAtual && l.tipo === 'saida')
-    .reduce((s, l) => s + l.valor, 0);
-  const entradasMes = (state.lancamentos || [])
-    .filter(l => l.mes === mesAtual && l.tipo === 'entrada')
-    .reduce((s, l) => s + l.valor, 0);
+  const movMes = calcMovimentoImobMes(getMesAtual());
+  const saidasMes = movMes.saidasPrevistas;
+  const entradasMes = movMes.entradas;
 
   let endivColor = 'color-success';
   let endivLabel = 'Baixo';
@@ -737,9 +886,9 @@ function renderDashboard() {
 
     <div class="metrics-grid">
       <div class="metric-card">
-        <div class="metric-label">Saídas este mês</div>
+        <div class="metric-label">Saídas este mês (previsto)</div>
         <div class="metric-value metric-neg">${fmtBRL(saidasMes)}</div>
-        <div class="metric-sub">parcelas + despesas</div>
+        <div class="metric-sub">realizado: ${fmtBRL(movMes.saidasRealizadas)} · parcelas + despesas</div>
       </div>
       <div class="metric-card">
         <div class="metric-label">Entradas este mês</div>
@@ -747,14 +896,14 @@ function renderDashboard() {
         <div class="metric-sub">aluguéis e receitas</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Saldo do mês</div>
+        <div class="metric-label">Saldo do mês (previsto)</div>
         <div class="metric-value ${entradasMes - saidasMes >= 0 ? 'metric-pos' : 'metric-neg'}">${fmtBRL(entradasMes - saidasMes)}</div>
         <div class="metric-sub">resultado mensal</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Custo acumulado total</div>
+        <div class="metric-label">Desembolsado até hoje</div>
         <div class="metric-value">${fmtBRL(state.imoveis.reduce((s, im) => s + calcCustoTotalAcumulado(im), 0))}</div>
-        <div class="metric-sub">aquisição + parcelas + despesas</div>
+        <div class="metric-sub">entradas + parcelas pagas + despesas</div>
       </div>
     </div>
 
@@ -789,7 +938,7 @@ function renderDashboard() {
             const cls = val === null ? '' : val > 12 ? 'color-danger' : val > 8 ? 'color-warn' : 'color-success';
             return `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);">
               <span class="color-muted" style="font-size:13px">${im.nome}</span>
-              <span class="fw-600 ${cls}" style="font-size:13px;font-family:var(--mono)">${val === null ? 'Quitado' : '+' + fmtPct(val)}/a.a.'}</span>
+              <span class="fw-600 ${cls}" style="font-size:13px;font-family:var(--mono)">${textoValorizacaoMinima(val)}</span>
             </div>`;
           }).join('')}
         </div>
@@ -892,8 +1041,8 @@ function renderCardImovel(im) {
       <div class="bar-wrap"><div class="bar-fill ${pctDivida > 70 ? 'bar-danger' : pctDivida > 40 ? 'bar-warn' : 'bar-ok'}" style="width:${pctDivida}%"></div></div>
     </div>` : ''}
     <div style="display:flex;justify-content:space-between;font-size:12px;padding-top:8px;border-top:1px solid var(--border)">
-      <span class="color-muted">Custo acumulado: <strong>${fmtBRL(custo)}</strong></span>
-      <span class="color-muted">Val. mín. (5a): <strong class="${val5 && val5 > 12 ? 'color-danger' : val5 && val5 > 8 ? 'color-warn' : 'color-success'}">${val5 !== null ? '+' + fmtPct(val5) + '/a.a.' : 'Quitado'}</strong></span>
+      <span class="color-muted" title="Entrada + parcelas pagas + despesas. Custo do investimento (contrato + despesas): ${fmtBRL(calcCustoInvestimento(im))}">Desembolsado: <strong>${fmtBRL(custo)}</strong></span>
+      <span class="color-muted">Val. mín. (5a): <strong class="${val5 && val5 > 12 ? 'color-danger' : val5 && val5 > 8 ? 'color-warn' : 'color-success'}">${textoValorizacaoMinima(val5)}</strong></span>
     </div>
     <button class="btn btn-ghost btn-sm" style="width:100%;justify-content:center" onclick="showImoveisPage('financiamento');filterImovel='${im.id}'">Ver financiamento →</button>
   </div>`;
@@ -925,7 +1074,7 @@ function openModalImovel(id) {
       </div>
       <div class="form-group">
         <label>Data de aquisição</label>
-        <input type="month" id="f-data" value="${im?.dataAquisicao || ''}">
+        <input type="month" id="f-data" value="${normalizarMes(im?.dataAquisicao)}">
       </div>
       <div class="form-group">
         <label>Preço de aquisição (R$)</label>
@@ -1007,14 +1156,14 @@ function openModalImovel(id) {
         </select>
       </div>
       <div class="form-group hidden" id="f-jurospos-wrap">
-        <label>Juros compensatórios pós-habite-se (% a.m.)</label>
+        <label>Juros compensatórios pós-habite-se (% ao mês)</label>
         <input id="f-jurospos" placeholder="Ex: 1" value="${im?.financiamento?.jurosCompensatorios || ''}">
-        <span class="form-hint">Taxa que passa a vigorar após entrega das chaves</span>
+        <span class="form-hint">Em % ao mês: 1 = 1% a.m. (≈ 12,7% a.a.); 0,04 = 0,04% a.m. Usada só nas projeções.</span>
       </div>
 
       <div class="form-group" id="f-inicio-wrap">
         <label>Data de início do financiamento</label>
-        <input type="month" id="f-inicio" value="${im?.financiamento?.dataInicio || ''}">
+        <input type="month" id="f-inicio" value="${normalizarMes(im?.financiamento?.dataInicio)}">
       </div>
     </div>
   `;
@@ -1072,6 +1221,15 @@ function salvarImovel(id) {
       dataInicio: document.getElementById('f-inicio').value,
     };
   }
+  const dataAqRaw = document.getElementById('f-data').value;
+  const dataAq = normalizarMes(dataAqRaw);
+  if (dataAqRaw && !dataAq) { alert('Data de aquisição inválida. Use mês/ano (AAAA-MM).'); return; }
+  if (financiamento) {
+    const iniRaw = financiamento.dataInicio;
+    financiamento.dataInicio = normalizarMes(iniRaw);
+    if (iniRaw && !financiamento.dataInicio) { alert('Data de início do financiamento inválida. Use mês/ano (AAAA-MM).'); return; }
+  }
+  if (financiamento && financiamento.tipo === 'construtora' && !confirmarJurosAltos(financiamento.jurosCompensatorios)) return;
   const precoAq = parseFloat(document.getElementById('f-preco').value) || 0;
   const erroPreco = validarValor(precoAq, 'Preço de aquisição', { min: 0 });
   if (erroPreco) { alert(erroPreco); return; }
@@ -1080,7 +1238,7 @@ function salvarImovel(id) {
     nome: esc(nome),
     empreendimento: esc(document.getElementById('f-empreendimento').value),
     tipo: document.getElementById('f-tipo').value,
-    dataAquisicao: document.getElementById('f-data').value,
+    dataAquisicao: dataAq,
     precoAquisicao: precoAq,
     valorMercado: parseFloat(document.getElementById('f-vm').value) || 0,
     obs: document.getElementById('f-obs').value,
@@ -1124,7 +1282,7 @@ function calcSaldoAposNMeses(imovel, n) {
     return saldo;
   }
   const rows = gerarAmortizacao(imovel);
-  const inicio = new Date((imovel.financiamento?.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const pagas = imovel.parcelasMensaisPagas || {};
   let saldo = imovel.financiamento?.saldoDevedor || 0;
   for (let i = 0; i < Math.min(n, rows.length); i++) {
@@ -1134,6 +1292,17 @@ function calcSaldoAposNMeses(imovel, n) {
     saldo = Math.max(0, saldo - (pg ? (pg.amort ?? rows[i].amort) : rows[i].amort));
   }
   return saldo;
+}
+
+// Data sugerida para o pagamento de uma parcela do mês mesKey (AAAA-MM):
+// dia 10 do mês de vencimento, sem passar de hoje. O usuário ajusta no modal.
+function dataLocalISO(d) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function dataSugeridaPagamento(mesKey) {
+  const hojeISO = dataLocalISO(getHoje());
+  const sugerida = mesKey + '-10';
+  return sugerida > hojeISO ? hojeISO : sugerida;
 }
 
 function openModalMarcarPago(imovelId, mesKey, parcelaPrev, amortPrev, jurosPrev) {
@@ -1155,7 +1324,8 @@ function openModalMarcarPago(imovelId, mesKey, parcelaPrev, amortPrev, jurosPrev
       </div>
       <div class="form-group">
         <label>Data do pagamento</label>
-        <input type="date" id="mp-data" value="${getHoje().toISOString().slice(0,10)}">
+        <input type="date" id="mp-data" value="${dataSugeridaPagamento(mesKey)}">
+        <span class="form-hint">Sugerida pelo vencimento (dia 10). Ajuste para a data real.</span>
       </div>
       ${construtora ? '' : `
       <div class="form-group">
@@ -1208,6 +1378,7 @@ function salvarTaxaJuros(imovelId) {
   if (!im || !im.financiamento) return;
   const val = parseFloat(document.getElementById(`taxa-edit-${imovelId}`)?.value);
   if (isNaN(val) || val < 0) { alert('Informe uma taxa válida'); return; }
+  if (!confirmarJurosAltos(val)) return;
   im.financiamento.jurosCompensatorios = val;
   save();
   renderFinanciamento();
@@ -1241,10 +1412,11 @@ function renderFinanciamento() {
       const totalEspeciaisPagos = (im.parcelasEspeciais||[]).filter(p=>p.pago).reduce((s,p)=>s+p.valor,0);
       const pctPago = valorContrato > 0 ? (totalPago/valorContrato)*100 : 0;
       resumoCards = `
-        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;margin-bottom:20px">
           <div><div class="metric-label">Valor do contrato</div><div class="fw-600 text-mono">${fmtBRL(valorContrato)}</div></div>
           <div><div class="metric-label">Total pago</div><div class="fw-600 text-mono color-success">${fmtBRL(totalPago)} <span style="font-size:11px;color:var(--text3)">(${fmtPct(pctPago)})</span></div></div>
-          <div><div class="metric-label">Saldo restante (c/ juros proj.)</div><div class="fw-600 text-mono color-danger">${fmtBRL(saldoHoje)}</div></div>
+          <div><div class="metric-label">Saldo devedor (contrato − pago)</div><div class="fw-600 text-mono color-danger">${fmtBRL(saldoHoje)}</div></div>
+          <div><div class="metric-label">Saldo projetado (c/ juros e estimativas)</div><div class="fw-600 text-mono" title="Supõe que as parcelas vencidas e não lançadas foram pagas pela estimativa. Não entra no PL.">${fmtBRL(calcSaldoProjetadoConstrutora(im))}</div></div>
           <div><div class="metric-label">Prazo total</div><div class="fw-600 text-mono">${fin.prazoMeses} meses</div></div>
           <div><div class="metric-label">Entrada</div><div class="fw-600 text-mono">${fmtBRL(fin.entrada||0)}</div></div>
           <div><div class="metric-label">Parcelas mensais pagas</div><div class="fw-600 text-mono">${fmtBRL(totalMensaisPagos)}</div></div>
@@ -1252,11 +1424,11 @@ function renderFinanciamento() {
           <div><div class="metric-label">Índice de correção</div><div class="fw-600">${fin.indiceCorrecao||'—'}</div></div>
         </div>
         <div class="alert alert-warn" style="margin-bottom:16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-          <span>Juros compensatórios sobre saldo devedor (meses não pagos):</span>
+          <span>Juros compensatórios usados só no saldo projetado (meses não pagos):</span>
           <div style="display:flex;align-items:center;gap:6px">
             <input id="taxa-edit-${im.id}" type="number" step="0.1" min="0" value="${fin.jurosCompensatorios != null ? fin.jurosCompensatorios : 1}"
               style="width:70px;padding:4px 8px;border:1px solid var(--border2);border-radius:var(--radius-sm);font-size:13px;text-align:center">
-            <span style="font-size:13px">% a.m.</span>
+            <span style="font-size:13px">% ao mês</span>
             <button class="btn btn-secondary btn-sm" onclick="salvarTaxaJuros('${im.id}')">Salvar</button>
           </div>
         </div>`;
@@ -1303,11 +1475,11 @@ function renderFinanciamento() {
               </tr></thead>
               <tbody>
                 ${especiais.map(p => {
-                  const venc = new Date(p.data + '-02');
-                  const atrasado = !p.pago && venc < getHoje();
+                  const atrasado = !p.pago && parcelaEmAtraso(p.data);
                   const statusTag = p.pago
                     ? '<span class="tag tag-ok">Pago</span>'
                     : atrasado ? '<span class="tag tag-danger">Em atraso</span>'
+                    : p.data === getMesAtual() ? '<span class="tag tag-warn">A vencer</span>'
                     : '<span class="tag tag-warn">Pendente</span>';
                   return `<tr>
                     <td style="font-weight:500">${p.descricao || tipoLabel[p.tipo] || p.tipo}</td>
@@ -1338,13 +1510,13 @@ function renderFinanciamento() {
             <th class="td-right">Parcela especial</th>
             <th class="td-right">Total do mês</th>
             ${isConstrutora(im) ? '<th class="td-right">Juros proj.</th>' : '<th class="td-right">Amortização</th><th class="td-right">Juros</th>'}
-            <th class="td-right">Saldo restante</th>
+            <th class="td-right">Saldo projetado</th>
             <th>Status</th>
             <th>Ação</th>
           </tr></thead>
           <tbody>
             ${(() => {
-              const inicio = new Date((fin.dataInicio || im.dataAquisicao || getMesAtual()) + '-02');
+              const inicio = new Date(mesInicioImovel(im) + '-02');
               const mesesComEspecial = {};
               especiais.forEach(p => { mesesComEspecial[p.data] = p; });
               const mesesNomes = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
@@ -1357,7 +1529,8 @@ function renderFinanciamento() {
                 const esp = mesesComEspecial[mesKey];
                 const pgto = pagas[mesKey];
                 const isPago = !!pgto;
-                const isFuturo = d > hoje;
+                const isFuturo = mesKey > getMesAtual();
+                const isMesAtual = mesKey === getMesAtual();
                 const parcelaExibida = isPago ? pgto.valorPago : r.parcela;
                 const totalMes = parcelaExibida + (esp ? esp.valor : 0);
                 const saldoExibido = r.saldoApos !== undefined ? r.saldoApos : calcSaldoAposNMeses(im, i + 1);
@@ -1371,10 +1544,12 @@ function renderFinanciamento() {
                   ? `<span class="tag tag-ok" style="font-size:10px">✓ Pago</span>`
                   : isFuturo
                   ? `<span class="tag" style="font-size:10px;background:var(--surface2);color:var(--text3)">Projetado</span>`
-                  : `<span class="tag tag-danger" style="font-size:10px">Pendente</span>`;
+                  : isMesAtual
+                  ? `<span class="tag tag-warn" style="font-size:10px">A vencer</span>`
+                  : `<span class="tag tag-danger" style="font-size:10px">Em atraso</span>`;
 
                 const extraCols = isConstrutora(im)
-                  ? `<td class="td-right td-mono color-danger" title="Juros compensatórios 1% a.m. projetados">${r.pago ? '—' : fmtBRL(r.jurosProjetados||0)}</td>`
+                  ? `<td class="td-right td-mono color-danger" title="Juros compensatórios projetados: ${fmtPct(jurosCompPct(fin), 2)} a.m.">${r.pago ? '—' : fmtBRL(r.jurosProjetados||0)}</td>`
                   : `<td class="td-right td-mono color-success">${fmtBRL(isPago ? (pgto.amort ?? r.amort) : r.amort)}</td>
                      <td class="td-right td-mono color-danger">${fmtBRL(isPago ? (pgto.juros ?? r.juros) : r.juros)}</td>`;
 
@@ -1478,6 +1653,8 @@ function salvarParcelaEspecial(imovelId) {
     descricao: esc(document.getElementById('pe-desc').value),
     pago: document.getElementById('pe-pago').value === 'true'
   });
+  const nova = im.parcelasEspeciais[im.parcelasEspeciais.length - 1];
+  if (nova.pago) nova.dataPagamento = dataSugeridaPagamento(data);
   save();
   closeModal();
   renderFinanciamento();
@@ -1487,9 +1664,41 @@ function togglePagoEspecial(imovelId, parcelaId) {
   const im = state.imoveis.find(i => i.id === imovelId);
   if (!im) return;
   const p = (im.parcelasEspeciais || []).find(p => p.id === parcelaId);
-  if (p) p.pago = !p.pago;
-  save();
-  renderFinanciamento();
+  if (!p) return;
+  if (p.pago) {
+    if (!confirm('Desfazer o registro deste pagamento?')) return;
+    p.pago = false;
+    delete p.dataPagamento;
+    save();
+    renderFinanciamento();
+    return;
+  }
+  document.getElementById('modal-title').textContent = 'Registrar pagamento — ' + (p.descricao || p.tipo) + ' (' + fmtMesKey(p.data) + ')';
+  document.getElementById('modal-body').innerHTML =
+    '<div class="form-grid">' +
+      '<div class="form-group"><label>Valor</label><div class="fw-600 text-mono">' + fmtBRL(p.valor) + '</div></div>' +
+      '<div class="form-group"><label>Data do pagamento</label><input type="date" id="pe-data-pg" value="' + dataSugeridaPagamento(p.data) + '">' +
+      '<span class="form-hint">Sugerida pelo vencimento (dia 10). Ajuste para a data real.</span></div>' +
+    '</div>';
+  document.getElementById('modal-footer').innerHTML =
+    '<button class="btn btn-secondary" onclick="closeModal()">Cancelar</button>' +
+    '<button class="btn btn-primary" id="pe-confirmar">Confirmar pagamento</button>';
+  const btn = document.getElementById('pe-confirmar');
+  btn.dataset.im = imovelId;
+  btn.dataset.pe = parcelaId;
+  btn.onclick = function() { confirmarPagoEspecial(this.dataset.im, this.dataset.pe); };
+  openModal();
+}
+
+function confirmarPagoEspecial(imovelId, parcelaId) {
+  const im = state.imoveis.find(i => i.id === imovelId);
+  const p = im && (im.parcelasEspeciais || []).find(x => x.id === parcelaId);
+  if (!p) return;
+  const data = document.getElementById('pe-data-pg').value;
+  if (!data) { alert('Informe a data do pagamento'); return; }
+  p.pago = true;
+  p.dataPagamento = data;
+  save(); closeModal(); renderFinanciamento();
 }
 
 function deletarParcelaEspecial(imovelId, parcelaId) {
@@ -1510,7 +1719,7 @@ function getSaidasFinanciamentoMes(mes) {
     if (!im.financiamento) return;
     const parcelas = getParcelasMensaisFluxo(im);
     const p = parcelas.find(x => x.mes === mes);
-    if (p) {
+    if (p && (p.pago || p.parcela > 0)) {
       auto.push({
         id: `fin_mensal_${im.id}_${mes}`,
         tipo: 'saida', mes,
@@ -1533,6 +1742,22 @@ function getSaidasFinanciamentoMes(mes) {
     });
   });
   return auto;
+}
+
+// Movimento do Imobiliário num mês (mesma fonte para o Painel do Imobiliário e o consolidado):
+// - realizado: parcelas (mensais e especiais) marcadas como pagas + despesas manuais
+// - previsto: realizado + parcelas ainda não pagas do mês
+function calcMovimentoImobMes(mes) {
+  const auto = getSaidasFinanciamentoMes(mes);
+  const lanc = (state.lancamentos || []).filter(l => l.mes === mes);
+  const manuais = lanc.filter(l => l.tipo === 'saida').reduce((s, l) => s + (l.valor || 0), 0);
+  const pagas = auto.filter(l => l.origem === 'financiamento_pago').reduce((s, l) => s + l.valor, 0);
+  const todas = auto.reduce((s, l) => s + l.valor, 0);
+  return {
+    entradas: lanc.filter(l => l.tipo === 'entrada').reduce((s, l) => s + (l.valor || 0), 0),
+    saidasRealizadas: pagas + manuais,
+    saidasPrevistas: todas + manuais
+  };
 }
 
 function renderFluxo() {
@@ -1735,6 +1960,57 @@ function renderAnalise() {
   if(typeof _holdingView !== 'undefined' && !_holdingView) setTimeout(function(){ injectImoveisTabBar('analise'); }, 0);
 }
 
+// ─── Fluxo datado do investimento (Análise) ───
+function mesIndex(mk) { const p = String(mk).split('-'); return parseInt(p[0]) * 12 + parseInt(p[1]) - 1; }
+function somarMeses(mk, n) { const i = mesIndex(mk) + n; return Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0'); }
+
+// Desembolsos do imóvel com o mês de cada um, até o mês da venda.
+// Construtora: entrada + mensais (pagas pelo valor real, futuras pela estimativa) + especiais + despesas.
+// Banco: entrada + parcelas (pagas pelo valor real, futuras pela tabela) + despesas.
+// Sem financiamento: preço de aquisição + despesas.
+function montarFluxoInvestimento(im, mesVenda) {
+  const fin = im.financiamento;
+  const itens = [];
+  const add = (mes, valor, grupo) => { if (valor > 0 && mes && mes <= mesVenda) itens.push({ mes, valor, grupo }); };
+  const mesIni = mesInicioImovel(im);
+  if (!fin) {
+    add(mesIni, im.precoAquisicao || 0, 'Preço de aquisição');
+  } else {
+    add(mesIni, fin.entrada || 0, 'Entrada');
+    const pagas = im.parcelasMensaisPagas || {};
+    if (isConstrutora(im)) {
+      const est = parcelaEstimadaConstrutora(fin);
+      for (let i = 0; i < (fin.prazoMeses || 0); i++) {
+        const mk = somarMeses(mesIni, i);
+        add(mk, pagas[mk] ? pagas[mk].valorPago : est, 'Parcelas mensais');
+      }
+      (im.parcelasEspeciais || []).forEach(p => add(normalizarMes(p.data), p.valor, 'Parcelas especiais'));
+    } else {
+      gerarAmortizacao(im).forEach((r, i) => {
+        const mk = somarMeses(mesIni, i);
+        add(mk, pagas[mk] ? pagas[mk].valorPago : r.parcela, 'Parcelas ao banco');
+      });
+    }
+  }
+  (state.lancamentos || []).filter(l => l.imovelId === im.id && l.tipo === 'saida')
+    .forEach(l => add(normalizarMes(l.mes), l.valor || 0, 'Despesas lançadas'));
+  return itens;
+}
+
+// TIR anual (%) de fluxos mensais [{mes, v}] (v < 0 saída, v > 0 entrada). null se não houver solução.
+function calcTIRAnual(fluxos) {
+  if (!fluxos.length) return null;
+  const t0 = Math.min.apply(null, fluxos.map(f => mesIndex(f.mes)));
+  const vpl = r => fluxos.reduce((s, f) => s + f.v / Math.pow(1 + r, mesIndex(f.mes) - t0), 0);
+  let lo = -0.99, hi = 1;
+  if (vpl(lo) * vpl(hi) > 0) return null;
+  for (let k = 0; k < 200; k++) {
+    const mid = (lo + hi) / 2;
+    if (vpl(lo) * vpl(mid) <= 0) hi = mid; else lo = mid;
+  }
+  return (Math.pow(1 + (lo + hi) / 2, 12) - 1) * 100;
+}
+
 function calcularAnalise() {
   const imId = document.getElementById('an-imovel')?.value;
   const anos = parseInt(document.getElementById('an-anos')?.value) || 5;
@@ -1753,9 +2029,9 @@ function calcularAnalise() {
   dataVenda.setFullYear(dataVenda.getFullYear() + anos);
   const mesVenda = `${dataVenda.getFullYear()}-${String(dataVenda.getMonth()+1).padStart(2,'0')}`;
 
-  // Data de início do investimento
-  const dataInicio = new Date((fin?.dataInicio || im.dataAquisicao || getMesAtual()) + '-02');
-  const mesesInvestidos = Math.round((dataVenda - dataInicio) / (1000 * 60 * 60 * 24 * 30.44));
+  // Venda em N anos contados a partir de hoje. O investimento começa no início do contrato/aquisição.
+  const mesInicioInv = mesInicioImovel(im);
+  const mesesInvestidos = Math.max(0, mesIndex(mesVenda) - mesIndex(mesInicioInv));
   const anosInvestidos = mesesInvestidos / 12;
 
   let custoTotal = 0, saldoNaVenda = 0, totalJuros = 0, detalheCusto = [];
@@ -1764,9 +2040,9 @@ function calcularAnalise() {
     const entrada = fin?.entrada || 0;
     const valorContrato = fin?.valorContrato || im.precoAquisicao || 0;
     const prazoMeses = fin?.prazoMeses || 0;
-    const taxaMensal = (fin?.jurosCompensatorios != null ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
-    const parcelaProjEstimada = fin?.parcelaMensalEstimada || (valorContrato / Math.max(prazoMeses, 1));
-    const inicio = new Date((fin?.dataInicio || im.dataAquisicao || getMesAtual()) + '-02');
+    const taxaMensal = taxaJurosCompMensal(fin);
+    const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
+    const inicio = new Date(mesInicioImovel(im) + '-02');
     const pagas = im.parcelasMensaisPagas || {};
 
     // Mensais: só até o prazo do contrato OU data de venda (o que vier primeiro)
@@ -1820,7 +2096,7 @@ function calcularAnalise() {
     const { totalJuros: tj } = calcTotalJurosPagos(im, dataVenda.toISOString());
     totalJuros = tj;
     const amort = gerarAmortizacao(im);
-    const inicio = new Date((fin?.dataInicio || im.dataAquisicao || getMesAtual()) + '-02');
+    const inicio = new Date(mesInicioImovel(im) + '-02');
     let saldo = fin?.saldoDevedor || 0;
     amort.forEach((r, i) => {
       const d = new Date(inicio); d.setMonth(d.getMonth() + i);
@@ -1839,14 +2115,26 @@ function calcularAnalise() {
     ];
   }
 
+  // Custo = soma dos desembolsos datados até a venda (mesma base do ROI anualizado e do CDI)
+  const fluxoInv = montarFluxoInvestimento(im, mesVenda);
+  custoTotal = fluxoInv.reduce((s, f) => s + f.valor, 0);
+  const grupos = {};
+  fluxoInv.forEach(f => { if (!grupos[f.grupo]) grupos[f.grupo] = { valor: 0, n: 0 }; grupos[f.grupo].valor += f.valor; grupos[f.grupo].n++; });
+  detalheCusto = Object.keys(grupos).map(g => ({ label: g + (grupos[g].n > 1 ? ' (' + grupos[g].n + ')' : ''), valor: grupos[g].valor }));
+
   const receitaLiquida = valorFuturo - saldoNaVenda;
   const lucro = receitaLiquida - custoTotal;
   const roi = custoTotal > 0 ? (lucro / custoTotal) * 100 : 0;
-  const roiAnual = anosInvestidos > 0 ? (Math.pow(1 + roi / 100, 1 / anosInvestidos) - 1) * 100 : 0;
-  const valMin = custoTotal > 0 && vm > 0 ? (Math.pow(custoTotal / vm, 1 / anosInvestidos) - 1) * 100 : null;
+  // ROI anualizado = TIR dos desembolsos datados contra a receita líquida na venda
+  const roiAnual = calcTIRAnual(fluxoInv.map(f => ({ mes: f.mes, v: -f.valor })).concat([{ mes: mesVenda, v: receitaLiquida }]));
+  const valMin = calcValorizacaoMinima(im, anos);
 
   // Comparação CDI: quanto renderia o custo total aplicado no CDI pelo mesmo período
-  const rendimentoCDI = custoTotal * (Math.pow(1 + cdiAnual / 100, anosInvestidos) - 1);
+  // Cada desembolso rende CDI a partir do próprio mês até a venda (não o custo inteiro desde o 1º dia)
+  const IR_CDI = 0.15; // alíquota de IR para aplicações acima de 2 anos
+  const rendimentoCDIBruto = fluxoInv.reduce((s, f) =>
+    s + f.valor * (Math.pow(1 + cdiAnual / 100, Math.max(0, mesIndex(mesVenda) - mesIndex(f.mes)) / 12) - 1), 0);
+  const rendimentoCDI = rendimentoCDIBruto * (1 - IR_CDI);
   const lucroLiquidoVsRenda = lucro - rendimentoCDI;
   const cdiMelhor = lucroLiquidoVsRenda < 0;
 
@@ -1854,9 +2142,9 @@ function calcularAnalise() {
   if (!res) return;
   res.innerHTML = `
     <div style="background:var(--surface2);border-radius:var(--radius);padding:12px 16px;margin-bottom:16px;display:flex;gap:24px;flex-wrap:wrap;font-size:13px">
-      <span>📅 Início do investimento: <strong>${dataInicio.toLocaleDateString('pt-BR',{month:'short',year:'numeric'})}</strong></span>
+      <span>📅 Início do investimento: <strong>${fmtMesKey(mesInicioInv)}</strong></span>
       <span>📅 Data de venda projetada: <strong>${dataVenda.toLocaleDateString('pt-BR',{month:'short',year:'numeric'})}</strong></span>
-      <span>⏱ Tempo total investido: <strong>${Math.floor(anosInvestidos)} anos e ${Math.round((anosInvestidos % 1) * 12)} meses (${mesesInvestidos} meses)</strong></span>
+      <span>⏱ Venda em <strong>${anos} ano${anos > 1 ? 's' : ''} a partir de hoje</strong> · investimento total de <strong>${Math.floor(mesesInvestidos / 12)} anos e ${mesesInvestidos % 12} meses (${mesesInvestidos} meses)</strong> desde o início</span>
     </div>
 
     <div class="two-col" style="margin-bottom:16px">
@@ -1907,21 +2195,21 @@ function calcularAnalise() {
             </div>
             <div>
               <div class="metric-label">ROI anualizado</div>
-              <div class="metric-value ${roiAnual >= 0 ? 'metric-pos' : 'metric-neg'}" style="font-size:20px">${fmtPct(roiAnual)}/a.a.</div>
+              <div class="metric-value ${roiAnual >= 0 ? 'metric-pos' : 'metric-neg'}" style="font-size:20px">${roiAnual == null ? '—' : fmtPct(roiAnual) + '/a.a.'}</div>
             </div>
           </div>
-          ${!isConstrutora(im) ? `<div><div class="metric-label">Total de juros pagos ao banco</div><div class="metric-value metric-neg">${fmtBRL(totalJuros)}</div></div>` : ''}
+          ${fin && !isConstrutora(im) ? `<div><div class="metric-label">Total de juros pagos ao banco</div><div class="metric-value metric-neg">${fmtBRL(totalJuros)}</div></div>` : ''}
           <div class="divider"></div>
           <div>
             <div class="metric-label">Valorização mínima para ponto de equilíbrio</div>
             <div class="metric-value ${valMin !== null && valMin > 12 ? 'metric-neg' : valMin !== null && valMin > 8 ? 'metric-warn' : 'metric-pos'}">
-              ${valMin !== null ? (valMin < 0 ? '0%/a.a. (já lucrativo)' : '+' + fmtPct(valMin) + '/a.a.') : '—'}
+              ${textoValorizacaoMinima(valMin)}
             </div>
-            <div class="metric-sub">abaixo disso o investimento dá prejuízo</div>
+            <div class="metric-sub">para o valor de mercado cobrir o custo do investimento (${fmtBRL(calcCustoInvestimento(im))}) em ${anos} ano${anos > 1 ? 's' : ''}</div>
           </div>
           <div class="${valorAnual >= (valMin || 0) ? 'alert alert-info' : 'alert alert-warn'}" style="margin-bottom:0">
             ${valMin !== null && valMin <= 0
-              ? `Mesmo sem valorização, o investimento já é lucrativo.`
+              ? `O valor de mercado atual já cobre o custo do investimento.`
               : valorAnual >= (valMin || 0)
               ? `Com ${valorAnual}%/a.a., o investimento é lucrativo.`
               : `Com ${valorAnual}%/a.a., precisa de pelo menos ${fmtPct(valMin||0)}/a.a. para empatar.`}
@@ -1942,8 +2230,9 @@ function calcularAnalise() {
           <div class="fw-600 text-mono ${lucro >= 0 ? 'color-success' : 'color-danger'}" style="font-size:16px">${fmtBRL(lucro)}</div>
         </div>
         <div>
-          <div class="metric-label">Rendimento CDI (${cdiAnual}%/a.a. × ${Math.floor(anosInvestidos)}a ${Math.round((anosInvestidos%1)*12)}m)</div>
+          <div class="metric-label">Rendimento CDI líquido de IR (${cdiAnual}%/a.a.)</div>
           <div class="fw-600 text-mono color-warn" style="font-size:16px">${fmtBRL(rendimentoCDI)}</div>
+          <div style="font-size:11px;color:var(--text3)">bruto: ${fmtBRL(rendimentoCDIBruto)} · IR ${IR_CDI * 100}%</div>
         </div>
       </div>
       <div style="padding:14px 16px;border-radius:var(--radius-sm);background:${cdiMelhor ? 'var(--warning-light)' : 'var(--success-light)'}">
@@ -1953,7 +2242,7 @@ function calcularAnalise() {
             : `🏠 O imóvel superou o CDI em ${fmtBRL(lucroLiquidoVsRenda)} neste cenário.`}
         </div>
         <div style="font-size:12px;color:var(--text2);margin-top:4px">
-          Comparação considera ${fmtPct(cdiAnual)}/a.a. de CDI bruto por ${mesesInvestidos} meses. Ajuste a taxa abaixo conforme o CDI atual.
+          Cada desembolso rende ${fmtPct(cdiAnual)}/a.a. de CDI a partir do mês em que saiu até a venda, com IR de ${IR_CDI * 100}%. O lucro do imóvel não desconta corretagem nem IR sobre ganho de capital.
         </div>
       </div>
     </div>`;
@@ -2013,14 +2302,18 @@ async function salvarConfig() {
   if (!state.gistToken) { msg.textContent = 'Token não encontrado. Faça login novamente.'; msg.style.color = 'var(--danger)'; return; }
   msg.textContent = 'Conectando...'; msg.style.color = 'var(--text2)';
   try {
-    let id = gistId;
-    if (!id) {
-      id = await createGist(state.gistToken);
-      msg.textContent = `Gist criado! ID: ${id}`;
+    if (gistId) {
+      // Gist existente: carrega antes de qualquer gravação
+      state.gistId = gistId;
+      const okLoad = await loadGist();
+      if (!okLoad) throw new Error('não foi possível carregar o Gist informado. Nada foi gravado.');
+    } else {
+      // Gist novo (vazio): pode receber o estado atual
+      state.gistId = await createGist(state.gistToken);
+      gistCarregado = true;
+      const okSave = await save();
+      if (!okSave) throw new Error('Gist criado (ID ' + state.gistId + '), mas os dados não foram salvos.');
     }
-    state.gistId = id;
-    saveLocal();
-    await saveGist();
     msg.textContent = '✓ Conectado e sincronizado!';
     msg.style.color = 'var(--success)';
     updateGistStatus();
@@ -2128,13 +2421,37 @@ async function fazerLogin() {
   sessionStorage.setItem('pat_session', senha);
   state.gistToken = token;
   state.gistId = GIST_ID;
-  erro.textContent = 'Carregando dados do servidor...';
+  erro.textContent = 'Carregando dados da nuvem...';
   const ok = await loadGist();
-  if (!ok) {
-    console.warn('loadGist falhou no login — usando dados locais');
-  }
   updateGistStatus();
-  showHolding();
+  if (ok) showHolding(); else showErroCarregamento();
+}
+
+// Tela exibida quando o loadGist falha: não mostra nem edita dados sem a nuvem.
+function showErroCarregamento() {
+  document.getElementById('page-title').textContent = 'Erro ao carregar';
+  document.getElementById('topbar-actions').innerHTML = '';
+  document.getElementById('content').innerHTML =
+    '<div style="display:flex;align-items:center;justify-content:center;min-height:60vh">' +
+      '<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:40px;width:100%;max-width:440px;text-align:center">' +
+        '<h2 style="font-size:18px;font-weight:600;margin-bottom:8px">Não foi possível carregar os dados da nuvem</h2>' +
+        '<p style="font-size:13px;color:var(--text2);margin-bottom:24px">Nenhum dado é guardado neste navegador. Verifique a conexão e tente novamente. Alterações feitas agora não seriam salvas.</p>' +
+        '<div style="display:flex;flex-direction:column;gap:12px">' +
+          '<button class="btn btn-primary" style="justify-content:center;padding:10px" onclick="tentarCarregarNovamente()">Tentar novamente</button>' +
+          '<button class="btn btn-secondary" style="justify-content:center;padding:10px" onclick="sessionStorage.removeItem(\'pat_session\');location.reload()">Sair</button>' +
+          '<div id="erro-carregamento-msg" style="font-size:13px;color:var(--danger);min-height:20px"></div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  mostrarAvisoNuvem('Os dados da nuvem não foram carregados. Nenhuma alteração será salva até carregar com sucesso.');
+}
+
+async function tentarCarregarNovamente() {
+  const msg = document.getElementById('erro-carregamento-msg');
+  if (msg) msg.textContent = 'Carregando...';
+  const ok = await loadGist();
+  if (ok) showHolding();
+  else if (msg) msg.textContent = 'Falhou de novo. Tente em instantes.';
 }
 
 
@@ -2278,8 +2595,9 @@ function renderHoldingDash() {
   var cx = state.caixa||{};
   var vt = state.verticais||{};
   var mes = getMesAtual();
-  var saiImob = getSaidasFinanciamentoMes(mes).reduce(function(s,l){return s+l.valor;},0);
-  var entImob = (state.lancamentos||[]).filter(function(l){return l.mes===mes&&l.tipo==='entrada';}).reduce(function(s,l){return s+l.valor;},0);
+  var movImob = calcMovimentoImobMes(mes);
+  var saiImob = movImob.saidasPrevistas;
+  var entImob = movImob.entradas;
   var verts = [
     {id:'p1',icon:'⚽',name:'Esporte & Impacto',cor:'#2563EB',ent:vt.p1?vt.p1.entradas:0,sai:vt.p1?vt.p1.saidas:0,fut:false},
     {id:'p2',icon:'🚚',name:'Food Parks',cor:'#D97706',ent:vt.p2?vt.p2.entradas:0,sai:vt.p2?vt.p2.saidas:0,fut:false},
@@ -2317,13 +2635,14 @@ function renderHoldingDash() {
   html += '</div></div>';
 
   // Fluxo
-  html += '<div class="card mb-16"><div class="card-header"><span class="card-title">📊 Fluxo consolidado — '+mLbl+'</span><span style="font-size:12px;color:var(--text3)">* Imobiliário automático · outros editáveis</span></div><div>';
+  html += '<div class="card mb-16"><div class="card-header"><span class="card-title">📊 Fluxo consolidado — '+mLbl+'</span><span style="font-size:12px;color:var(--text3)">* Imobiliário automático (saídas previstas do mês) · outros editáveis</span></div><div>';
   html += '<div class="vertical-row header"><span>Vertical</span><span style="text-align:right">Entradas</span><span style="text-align:right">Saídas</span><span style="text-align:right">Saldo</span><span style="text-align:center">Status</span><span></span></div>';
   verts.forEach(function(v) {
     var sl = v.ent-v.sai;
     var sem = v.fut?'<span class="semaforo sem-cinza">⬜ Planejamento</span>':sl>0?'<span class="semaforo sem-verde">🟢 Positivo</span>':sl<0?'<span class="semaforo sem-vermelho">🔴 Negativo</span>':'<span class="semaforo sem-amarelo">🟡 Neutro</span>';
     var btn = v.auto?'<span style="font-size:10px;color:var(--text3)">auto</span>':'<button class="btn btn-ghost btn-sm" data-vt="'+v.id+'" onclick="hEdVertical(this)">✏</button>';
-    html += '<div class="vertical-row"><div class="vertical-name"><div class="vertical-dot" style="background:'+v.cor+'"></div><span>'+v.icon+' '+v.name+'</span></div>'
+    var subImob = v.auto ? '<div style="font-size:11px;color:var(--text3)">saídas previstas · realizado '+fmtBRL(movImob.saidasRealizadas)+'</div>' : '';
+    html += '<div class="vertical-row"><div class="vertical-name"><div class="vertical-dot" style="background:'+v.cor+'"></div><span>'+v.icon+' '+v.name+subImob+'</span></div>'
       +'<div style="text-align:right;font-family:var(--mono);font-size:13px;color:var(--success)">'+fmtBRL(v.ent)+'</div>'
       +'<div style="text-align:right;font-family:var(--mono);font-size:13px;color:var(--danger)">'+fmtBRL(v.sai)+'</div>'
       +'<div style="text-align:right;font-family:var(--mono);font-size:13px;font-weight:600;color:'+(sl>=0?'var(--success)':'var(--danger)')+'">'+fmtBRL(sl)+'</div>'
@@ -2362,19 +2681,21 @@ function renderHoldingDash() {
 
   // Alertas
   var alertas = [];
-  var hjA = getHoje();
   state.imoveis.forEach(function(im) {
     if(!im.financiamento) return;
     var rows = gerarAmortizacao(im);
-    var inicio = new Date((im.financiamento.dataInicio||im.dataAquisicao||getMesAtual())+'-02');
+    var inicio = new Date(mesInicioImovel(im)+'-02');
     var pagas = im.parcelasMensaisPagas||{};
+    if(isConstrutora(im)&&!parcelaEstimadaConstrutora(im.financiamento)) alertas.push({icon:'🟡',txt:'Parcela mensal não cadastrada: '+im.nome,sub:'Informe a estimativa de parcela para projetar o fluxo'});
     rows.forEach(function(r,i) {
       var d = new Date(inicio); d.setMonth(d.getMonth()+i);
       var mk = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
-      if(d<hjA&&!pagas[mk]) {
-        var diff = Math.floor((hjA-d)/(1000*60*60*24));
-        if(diff>30) alertas.push({icon:'🔴',txt:'Parcela em atraso: '+im.nome,sub:'Mês '+mk+' — '+diff+' dias'});
+      if(parcelaEmAtraso(mk)&&!pagas[mk]&&r.parcela>0) {
+        alertas.push({icon:'🔴',txt:'Parcela em atraso: '+im.nome,sub:'Parcela mensal de '+fmtMesKey(mk)+' não lançada'});
       }
+    });
+    (im.parcelasEspeciais||[]).forEach(function(pe) {
+      if(!pe.pago&&parcelaEmAtraso(pe.data)) alertas.push({icon:'🔴',txt:'Parcela especial em atraso: '+im.nome,sub:(pe.descricao||pe.tipo)+' — '+fmtMesKey(pe.data)+' — '+fmtBRL(pe.valor)});
     });
     var vm2 = im.valorMercado||im.precoAquisicao||0; var sd = calcSaldoAtual(im);
     if(vm2>0&&(sd/vm2)>0.85) alertas.push({icon:'🔴',txt:'Endividamento crítico: '+im.nome,sub:fmtPct((sd/vm2)*100)+' do valor de mercado'});
@@ -2463,7 +2784,7 @@ function gerarProximosCompromissos() {
     state.imoveis.forEach(function(im) {
       if(!im.financiamento) return;
       var ps = getParcelasMensaisFluxo(im); var p = ps.find(function(x){return x.mes===mk;});
-      if(p&&!p.pago) itens.push({dataFmt:lbl,titulo:'Parcela mensal — '+im.nome,sub:im.empreendimento||im.tipo||'',valor:p.parcela,ordem:mk});
+      if(p&&!p.pago&&p.parcela>0) itens.push({dataFmt:lbl,titulo:'Parcela mensal — '+im.nome,sub:im.empreendimento||im.tipo||'',valor:p.parcela,ordem:mk});
       (im.parcelasEspeciais||[]).filter(function(pe){return pe.data===mk&&!pe.pago;}).forEach(function(pe){
         itens.push({dataFmt:lbl,titulo:(pe.descricao||pe.tipo)+' — '+im.nome,sub:'Parcela especial',valor:pe.valor,ordem:mk});
       });
@@ -2583,7 +2904,12 @@ function renderMetas() {
     ? (Math.pow(mt.metaFinal/plAtual, 1/anosRestantes)-1)*100 : 0;
   // Independência financeira
   var custoAnual = (mt.custoVidaMensal||0) * 12;
-  var rendPatr = plAtual * 0.06; // 6% a.a. conservador
+  var taxaRend = mt.taxaRendimento != null ? mt.taxaRendimento : 6; // % a.a., editável em Configurar
+  var rendPatr = plAtual * taxaRend / 100; // estimativa, não é dado
+  // Renda real: entradas lançadas nos últimos 12 meses (aluguéis e receitas)
+  var hjR = getHoje(); var ini12 = new Date(hjR.getFullYear(), hjR.getMonth() - 11, 1);
+  var mesIni12 = ini12.getFullYear() + '-' + String(ini12.getMonth() + 1).padStart(2, '0');
+  var rendaReal12 = (state.lancamentos||[]).filter(function(l){return l.tipo==='entrada'&&l.mes>=mesIni12&&l.mes<=getMesAtual();}).reduce(function(s,l){return s+(l.valor||0);},0);
   var indepPct = custoAnual > 0 ? Math.min((rendPatr/custoAnual)*100,100) : 0;
 
   var c = document.getElementById('content');
@@ -2612,7 +2938,8 @@ function renderMetas() {
     +'</div>'
     +'<div class="progresso-bar" style="height:10px;margin-bottom:12px"><div class="progresso-fill" style="width:'+indepPct+'%;background:'+(indepPct>=100?'var(--success)':indepPct>=60?'var(--warning)':'var(--danger)')+'"></div></div>'
     +'<div style="font-size:12px;color:var(--text2)">'
-    +'Renda patrimonial estimada: <strong>'+fmtBRL(rendPatr)+'/ano</strong><br>'
+    +'Renda real (últimos 12 meses): <strong>'+fmtBRL(rendaReal12)+'</strong><br>'
+    +'Estimativa a '+fmtPct(taxaRend)+'/a.a. do PL: <strong>'+fmtBRL(rendPatr)+'/ano</strong> <span style="color:var(--text3)">(premissa, base do indicador)</span><br>'
     +'Custo de vida anual: <strong>'+(custoAnual>0?fmtBRL(custoAnual)+'/ano':'<button class="btn btn-ghost btn-sm" onclick="mEditarConfig()" style="padding:0;font-size:12px">Definir custo de vida →</button>')+'</strong>'
     +'</div></div>'
     +'</div>';
@@ -2620,10 +2947,11 @@ function renderMetas() {
   // ── Simulador ──
   html += '<div class="card" style="margin-bottom:20px">'
     +'<div class="card-header"><span class="card-title">🔮 Simulador de cenários</span><span style="font-size:12px;color:var(--text3)">Ajuste os valores para ver o impacto</span></div>'
-    +'<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px;align-items:end">'
+    +'<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:16px;align-items:end">'
     +'<div class="form-group"><label>Meta de PL (R$)</label><input id="sim-meta" type="number" step="100000" value="'+(mt.metaFinal||0)+'" onchange="mSimular()" placeholder="Ex: 10000000"></div>'
     +'<div class="form-group"><label>Ano alvo</label><input id="sim-ano" type="number" step="1" min="2025" max="2050" value="'+(mt.anoFinal||2030)+'" onchange="mSimular()"></div>'
     +'<div class="form-group"><label>Aporte anual (R$)</label><input id="sim-aporte" type="number" step="10000" value="0" onchange="mSimular()" placeholder="Ex: 500000"></div>'
+    +'<div class="form-group"><label>Retorno-base (% a.a.)</label><input id="sim-retorno" type="number" step="0.5" value="'+(mt.retornoBase!=null?mt.retornoBase:8)+'" onchange="mSimular()"><span class="form-hint">Valorização + renda esperadas do patrimônio</span></div>'
     +'<div><button class="btn btn-primary" style="width:100%" onclick="mAplicarSimulacao()">Aplicar como meta</button></div>'
     +'</div>'
     +'<div id="sim-resultado" style="margin-top:16px"></div>'
@@ -2655,24 +2983,32 @@ function renderMetas() {
       +'<th style="width:80px"></th>'
       +'</tr></thead><tbody>';
 
+    // PL real exibido: o ano corrente sempre lê o PL atual (não o valor gravado na geração)
+    function plRealLinha(r) { return r.ano === anoAtual ? plAtual : r.plReal; }
     lt.forEach(function(row, i) {
-      var gap = row.plReal != null ? row.plReal - row.metaPL : null;
-      var prevPL = i > 0 ? (lt[i-1].plReal || lt[i-1].metaPL) : plAtual;
-      var crescNec = prevPL > 0 ? ((row.metaPL - prevPL) / prevPL) * 100 : 0;
+      var plRealRow = plRealLinha(row);
+      var temMeta = row.metaPL > 0;
+      var gap = temMeta && plRealRow != null ? plRealRow - row.metaPL : null;
+      // Base do crescimento: último ano anterior com PL real ou meta preenchida
+      var prevPL = plAtual;
+      for (var j = i - 1; j >= 0; j--) { var pv = plRealLinha(lt[j]) || lt[j].metaPL; if (pv > 0) { prevPL = pv; break; } }
+      var crescNec = temMeta && prevPL > 0 ? ((row.metaPL - prevPL) / prevPL) * 100 : null;
       var isAtual = row.ano === anoAtual;
       var isFuturo = row.ano > anoAtual;
       var rowBg = isAtual ? 'background:var(--accent-light)' : '';
       html += '<tr style="'+rowBg+'">'
         +'<td style="font-weight:600">'+(isAtual?'<span class="tag tag-info">'+row.ano+' ←</span>':row.ano)+'</td>'
-        +'<td class="td-right td-mono"><span id="mt-meta-'+row.ano+'" onclick="mEditarCelula('+row.ano+',\'metaPL\')" style="cursor:pointer;text-decoration:underline dotted">'+fmtBRL(row.metaPL)+'</span></td>'
+        +'<td class="td-right td-mono"><span id="mt-meta-'+row.ano+'" onclick="mEditarCelula('+row.ano+',\'metaPL\')" style="cursor:pointer;text-decoration:underline dotted">'+(temMeta?fmtBRL(row.metaPL):'<span style="color:var(--text3)">—</span>')+'</span></td>'
         +'<td class="td-right td-mono">'
         +(isFuturo
           ? '<span style="color:var(--text3)">—</span>'
+          : isAtual
+          ? '<span title="PL atual calculado (atualiza sozinho)" style="color:'+(gap>=0?'var(--success)':'var(--danger)')+'">'+fmtBRL(plRealRow)+'</span>'
           : '<span id="mt-real-'+row.ano+'" onclick="mEditarCelula('+row.ano+',\'plReal\')" style="cursor:pointer;text-decoration:underline dotted;color:'+(row.plReal!=null?(gap>=0?'var(--success)':'var(--danger)'):'var(--text3)')+'">'+( row.plReal!=null?fmtBRL(row.plReal):'Registrar')+'</span>')
         +'</td>'
         +'<td class="td-right td-mono">'+(gap!=null?'<span style="color:'+(gap>=0?'var(--success)':'var(--danger)')+'">'+( gap>=0?'+':'')+fmtBRL(gap)+'</span>':'<span style="color:var(--text3)">—</span>')+'</td>'
         +'<td class="td-right td-mono"><span id="mt-aporte-'+row.ano+'" onclick="mEditarCelula('+row.ano+',\'aporte\')" style="cursor:pointer;text-decoration:underline dotted">'+(row.aporte>0?fmtBRL(row.aporte):'<span style="color:var(--text3)">Definir</span>')+'</span></td>'
-        +'<td class="td-right td-mono" style="color:'+(crescNec>30?'var(--danger)':crescNec>15?'var(--warning)':'var(--success)')+'">'+( i===0?'Base':'+'+fmtPct(crescNec))+'</td>'
+        +'<td class="td-right td-mono" style="color:'+(crescNec==null?'var(--text3)':crescNec>30?'var(--danger)':crescNec>15?'var(--warning)':'var(--success)')+'">'+( i===0?'Base':fmtPctSinal(crescNec))+'</td>'
         +'<td><button class="btn btn-ghost btn-sm" data-ano="'+row.ano+'" onclick="mRemoverAno(this.dataset.ano)">✕</button></td>'
         +'</tr>';
     });
@@ -2712,30 +3048,46 @@ function renderMetas() {
   mSimular();
 }
 
+// Projeta o PL ano a ano: PL * (1 + taxa) + aporte
+function mProjetarPL(pl, taxa, aporte, anos) {
+  for (var i = 0; i < anos; i++) pl = pl * (1 + taxa) + aporte;
+  return pl;
+}
+
+// Teto de crescimento considerado plausível (a.a.). Acima disso a meta é tratada como inviável.
+var M_TETO_CRESCIMENTO = 25;
+
 function mSimular() {
   var meta = parseFloat(document.getElementById('sim-meta')?.value)||0;
   var ano = parseInt(document.getElementById('sim-ano')?.value)||2030;
   var aporte = parseFloat(document.getElementById('sim-aporte')?.value)||0;
+  var retornoEl = document.getElementById('sim-retorno');
+  var retorno = retornoEl && retornoEl.value !== '' ? parseFloat(retornoEl.value) : 8;
+  if (isNaN(retorno)) retorno = 8;
   var plAtual = state.imoveis.reduce(function(s,im){return s+(im.valorMercado||im.precoAquisicao||0)-calcSaldoAtual(im);},0);
   var anoAtual = new Date(getHoje()).getFullYear();
   var n = ano - anoAtual;
-  if(n <= 0 || meta <= 0) { var el=document.getElementById('sim-resultado'); if(el)el.innerHTML=''; return; }
-
-  // Com aporte anual
-  var crescNecSemAporte = plAtual>0?(Math.pow(meta/plAtual,1/n)-1)*100:0;
-  // Com aporte: PL_final = PL * (1+r)^n + aporte * ((1+r)^n - 1)/r
-  // Aproximação: taxa de crescimento patrimonial necessária com aporte
-  var plComAporte = plAtual;
-  var taxaRef = crescNecSemAporte/100;
-  for(var i=0;i<n;i++) plComAporte = plComAporte*(1+taxaRef)+aporte;
-  var viavel = plComAporte >= meta * 0.95;
-
   var res = document.getElementById('sim-resultado');
+  if(n <= 0 || meta <= 0) { if(res)res.innerHTML=''; return; }
+  // Projeção com o retorno-base informado + aportes (não usa a taxa necessária)
+  var plProj = mProjetarPL(plAtual, retorno/100, aporte, n);
+  // Taxa necessária, já considerando os aportes informados (bisseção)
+  var lo = -0.99, hi = 20;
+  if (mProjetarPL(plAtual, lo, aporte, n) >= meta) hi = lo;
+  for (var k = 0; k < 200 && hi > lo; k++) {
+    var mid = (lo + hi) / 2;
+    if (mProjetarPL(plAtual, mid, aporte, n) >= meta) hi = mid; else lo = mid;
+  }
+  var taxaNec = hi * 100;
+  var status, cls, sub;
+  if (plProj >= meta) { status = '✅ Factível'; cls = 'metric-pos'; sub = 'Atinge a meta com '+fmtPct(retorno)+'/a.a. e os aportes informados'; }
+  else if (taxaNec <= M_TETO_CRESCIMENTO) { status = '⚠️ Improvável'; cls = 'metric-warn'; sub = 'Exige '+fmtPct(taxaNec)+'/a.a., acima do retorno-base de '+fmtPct(retorno)+'/a.a.'; }
+  else { status = '🔴 Inviável'; cls = 'metric-neg'; sub = 'Exige '+fmtPct(taxaNec)+'/a.a. (teto considerado: '+M_TETO_CRESCIMENTO+'%/a.a.). Aumente aportes ou o prazo'; }
   if(!res) return;
-  res.innerHTML = '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px">'
-    +'<div class="metric-card"><div class="metric-label">Crescimento anual necessário</div><div class="metric-value '+(crescNecSemAporte>30?'metric-neg':crescNecSemAporte>15?'metric-warn':'metric-pos')+'">'+fmtPct(crescNecSemAporte)+'/a.a.</div><div class="metric-sub">sem aportes externos</div></div>'
-    +'<div class="metric-card"><div class="metric-label">PL projetado em '+ano+'</div><div class="metric-value '+(viavel?'metric-pos':'metric-neg')+'">'+fmtBRL(plComAporte)+'</div><div class="metric-sub">com aporte de '+fmtBRL(aporte)+'/ano</div></div>'
-    +'<div class="metric-card"><div class="metric-label">Cenário</div><div class="metric-value '+(viavel?'metric-pos':'metric-neg')+'" style="font-size:14px">'+(viavel?'✅ Factível':'⚠️ Desafiador')+'</div><div class="metric-sub">'+(viavel?'Meta alcançável com este plano':'Revise a meta ou o prazo')+'</div></div>'
+  res.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px">'
+    +'<div class="metric-card"><div class="metric-label">Crescimento anual necessário</div><div class="metric-value '+(taxaNec>M_TETO_CRESCIMENTO?'metric-neg':taxaNec>retorno?'metric-warn':'metric-pos')+'">'+fmtPct(taxaNec)+'/a.a.</div><div class="metric-sub">com aporte de '+fmtBRL(aporte)+'/ano</div></div>'
+    +'<div class="metric-card"><div class="metric-label">PL projetado em '+ano+'</div><div class="metric-value '+(plProj>=meta?'metric-pos':'metric-neg')+'">'+fmtBRL(plProj)+'</div><div class="metric-sub">retorno-base '+fmtPct(retorno)+'/a.a. + aportes</div></div>'
+    +'<div class="metric-card"><div class="metric-label">Cenário</div><div class="metric-value '+cls+'" style="font-size:14px">'+status+'</div><div class="metric-sub">'+sub+'</div></div>'
     +'</div>';
 }
 
@@ -2746,6 +3098,8 @@ function mAplicarSimulacao() {
   if(!state.metas)state.metas={};
   state.metas.metaFinal = meta;
   state.metas.anoFinal = ano;
+  var retAplic = parseFloat(document.getElementById('sim-retorno')?.value);
+  if (!isNaN(retAplic)) state.metas.retornoBase = retAplic;
   // Sync com state.meta para o painel consolidado
   state.meta = {valor:meta, ano:ano};
   state.metas.linhaDoTempo = [];
@@ -2810,6 +3164,7 @@ function mEditarConfig() {
   document.getElementById('modal-body').innerHTML = '<div class="form-grid">'
     +'<div class="form-group"><label>Meta de patrimônio líquido (R$)</label><input id="mc-meta" type="number" step="100000" value="'+(mt.metaFinal||'')+'" placeholder="Ex: 10000000"></div>'
     +'<div class="form-group"><label>Ano alvo</label><input id="mc-ano" type="number" value="'+(mt.anoFinal||2030)+'"></div>'
+    +'<div class="form-group"><label>Rendimento estimado do PL (% a.a.)</label><input id="mc-taxa" type="number" step="0.5" min="0" value="'+(mt.taxaRendimento!=null?mt.taxaRendimento:6)+'"><span class="form-hint">Premissa da independência financeira</span></div>'
     +'<div class="form-group form-full"><label>Custo de vida mensal estimado (R$)</label><input id="mc-custo" type="number" step="1000" value="'+(mt.custoVidaMensal||'')+'" placeholder="Ex: 50000"><span class="form-hint">Usado para calcular a independência financeira</span></div>'
     +'</div>';
   document.getElementById('modal-footer').innerHTML = '<button class="btn btn-secondary" onclick="closeModal()">Cancelar</button>'
@@ -2822,6 +3177,8 @@ function mSalvarConfig() {
   state.metas.metaFinal = parseFloat(document.getElementById('mc-meta').value)||0;
   state.metas.anoFinal = parseInt(document.getElementById('mc-ano').value)||2030;
   state.metas.custoVidaMensal = parseFloat(document.getElementById('mc-custo').value)||0;
+  var taxaCfg = parseFloat(document.getElementById('mc-taxa').value);
+  state.metas.taxaRendimento = isNaN(taxaCfg) || taxaCfg < 0 ? 6 : taxaCfg;
   state.meta = {valor:state.metas.metaFinal, ano:state.metas.anoFinal};
   if(state.metas.linhaDoTempo.length===0) gerarLinhaDoTempoAutomatica();
   save(); closeModal(); renderMetas();
@@ -2847,7 +3204,7 @@ function mEditarContrib(id) {
 }
 
 
-loadLocal();
+limparArmazenamentoLocal();
 
 document.getElementById('content').innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:200px;gap:12px;color:var(--text3)"><span style="font-size:13px">Carregando...</span></div>';
 fetchDataHoje().then(async () => {
@@ -2858,9 +3215,8 @@ fetchDataHoje().then(async () => {
   const logado = await tentarLoginAutomatico();
   if (logado) {
     const ok = await loadGist();
-    if (!ok) console.warn('Auto-login: loadGist falhou, usando dados locais');
     updateGistStatus();
-    showHolding();
+    if (ok) showHolding(); else showErroCarregamento();
   } else {
     showLoginScreen();
   }
