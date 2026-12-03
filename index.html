@@ -499,6 +499,16 @@ function fmtDate(d) {
   const [y, m] = d.split('-');
   return `${m}/${y}`;
 }
+// Sem dia de vencimento cadastrado, uma parcela só está em atraso a partir do
+// mês seguinte ao do vencimento. mesKey no formato AAAA-MM.
+function parcelaEmAtraso(mesKey) {
+  return !!mesKey && mesKey < getMesAtual();
+}
+function fmtMesKey(mesKey) {
+  const p = String(mesKey || '').split('-');
+  return p.length >= 2 ? p[1] + '/' + p[0] : '—';
+}
+
 function monthsBetween(d1, d2) {
   const a = new Date(d1), b = new Date(d2);
   return (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth());
@@ -1409,11 +1419,11 @@ function renderFinanciamento() {
               </tr></thead>
               <tbody>
                 ${especiais.map(p => {
-                  const venc = new Date(p.data + '-02');
-                  const atrasado = !p.pago && venc < getHoje();
+                  const atrasado = !p.pago && parcelaEmAtraso(p.data);
                   const statusTag = p.pago
                     ? '<span class="tag tag-ok">Pago</span>'
                     : atrasado ? '<span class="tag tag-danger">Em atraso</span>'
+                    : p.data === getMesAtual() ? '<span class="tag tag-warn">A vencer</span>'
                     : '<span class="tag tag-warn">Pendente</span>';
                   return `<tr>
                     <td style="font-weight:500">${p.descricao || tipoLabel[p.tipo] || p.tipo}</td>
@@ -1463,7 +1473,8 @@ function renderFinanciamento() {
                 const esp = mesesComEspecial[mesKey];
                 const pgto = pagas[mesKey];
                 const isPago = !!pgto;
-                const isFuturo = d > hoje;
+                const isFuturo = mesKey > getMesAtual();
+                const isMesAtual = mesKey === getMesAtual();
                 const parcelaExibida = isPago ? pgto.valorPago : r.parcela;
                 const totalMes = parcelaExibida + (esp ? esp.valor : 0);
                 const saldoExibido = r.saldoApos !== undefined ? r.saldoApos : calcSaldoAposNMeses(im, i + 1);
@@ -1477,7 +1488,9 @@ function renderFinanciamento() {
                   ? `<span class="tag tag-ok" style="font-size:10px">✓ Pago</span>`
                   : isFuturo
                   ? `<span class="tag" style="font-size:10px;background:var(--surface2);color:var(--text3)">Projetado</span>`
-                  : `<span class="tag tag-danger" style="font-size:10px">Pendente</span>`;
+                  : isMesAtual
+                  ? `<span class="tag tag-warn" style="font-size:10px">A vencer</span>`
+                  : `<span class="tag tag-danger" style="font-size:10px">Em atraso</span>`;
 
                 const extraCols = isConstrutora(im)
                   ? `<td class="td-right td-mono color-danger" title="Juros compensatórios 1% a.m. projetados">${r.pago ? '—' : fmtBRL(r.jurosProjetados||0)}</td>`
@@ -2496,7 +2509,6 @@ function renderHoldingDash() {
 
   // Alertas
   var alertas = [];
-  var hjA = getHoje();
   state.imoveis.forEach(function(im) {
     if(!im.financiamento) return;
     var rows = gerarAmortizacao(im);
@@ -2506,10 +2518,12 @@ function renderHoldingDash() {
     rows.forEach(function(r,i) {
       var d = new Date(inicio); d.setMonth(d.getMonth()+i);
       var mk = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
-      if(d<hjA&&!pagas[mk]&&r.parcela>0) {
-        var diff = Math.floor((hjA-d)/(1000*60*60*24));
-        if(diff>30) alertas.push({icon:'🔴',txt:'Parcela em atraso: '+im.nome,sub:'Mês '+mk+' — '+diff+' dias'});
+      if(parcelaEmAtraso(mk)&&!pagas[mk]&&r.parcela>0) {
+        alertas.push({icon:'🔴',txt:'Parcela em atraso: '+im.nome,sub:'Parcela mensal de '+fmtMesKey(mk)+' não lançada'});
       }
+    });
+    (im.parcelasEspeciais||[]).forEach(function(pe) {
+      if(!pe.pago&&parcelaEmAtraso(pe.data)) alertas.push({icon:'🔴',txt:'Parcela especial em atraso: '+im.nome,sub:(pe.descricao||pe.tipo)+' — '+fmtMesKey(pe.data)+' — '+fmtBRL(pe.valor)});
     });
     var vm2 = im.valorMercado||im.precoAquisicao||0; var sd = calcSaldoAtual(im);
     if(vm2>0&&(sd/vm2)>0.85) alertas.push({icon:'🔴',txt:'Endividamento crítico: '+im.nome,sub:fmtPct((sd/vm2)*100)+' do valor de mercado'});
