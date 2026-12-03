@@ -2829,10 +2829,11 @@ function renderMetas() {
   // ── Simulador ──
   html += '<div class="card" style="margin-bottom:20px">'
     +'<div class="card-header"><span class="card-title">🔮 Simulador de cenários</span><span style="font-size:12px;color:var(--text3)">Ajuste os valores para ver o impacto</span></div>'
-    +'<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px;align-items:end">'
+    +'<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:16px;align-items:end">'
     +'<div class="form-group"><label>Meta de PL (R$)</label><input id="sim-meta" type="number" step="100000" value="'+(mt.metaFinal||0)+'" onchange="mSimular()" placeholder="Ex: 10000000"></div>'
     +'<div class="form-group"><label>Ano alvo</label><input id="sim-ano" type="number" step="1" min="2025" max="2050" value="'+(mt.anoFinal||2030)+'" onchange="mSimular()"></div>'
     +'<div class="form-group"><label>Aporte anual (R$)</label><input id="sim-aporte" type="number" step="10000" value="0" onchange="mSimular()" placeholder="Ex: 500000"></div>'
+    +'<div class="form-group"><label>Retorno-base (% a.a.)</label><input id="sim-retorno" type="number" step="0.5" value="'+(mt.retornoBase!=null?mt.retornoBase:8)+'" onchange="mSimular()"><span class="form-hint">Valorização + renda esperadas do patrimônio</span></div>'
     +'<div><button class="btn btn-primary" style="width:100%" onclick="mAplicarSimulacao()">Aplicar como meta</button></div>'
     +'</div>'
     +'<div id="sim-resultado" style="margin-top:16px"></div>'
@@ -2921,30 +2922,46 @@ function renderMetas() {
   mSimular();
 }
 
+// Projeta o PL ano a ano: PL * (1 + taxa) + aporte
+function mProjetarPL(pl, taxa, aporte, anos) {
+  for (var i = 0; i < anos; i++) pl = pl * (1 + taxa) + aporte;
+  return pl;
+}
+
+// Teto de crescimento considerado plausível (a.a.). Acima disso a meta é tratada como inviável.
+var M_TETO_CRESCIMENTO = 25;
+
 function mSimular() {
   var meta = parseFloat(document.getElementById('sim-meta')?.value)||0;
   var ano = parseInt(document.getElementById('sim-ano')?.value)||2030;
   var aporte = parseFloat(document.getElementById('sim-aporte')?.value)||0;
+  var retornoEl = document.getElementById('sim-retorno');
+  var retorno = retornoEl && retornoEl.value !== '' ? parseFloat(retornoEl.value) : 8;
+  if (isNaN(retorno)) retorno = 8;
   var plAtual = state.imoveis.reduce(function(s,im){return s+(im.valorMercado||im.precoAquisicao||0)-calcSaldoAtual(im);},0);
   var anoAtual = new Date(getHoje()).getFullYear();
   var n = ano - anoAtual;
-  if(n <= 0 || meta <= 0) { var el=document.getElementById('sim-resultado'); if(el)el.innerHTML=''; return; }
-
-  // Com aporte anual
-  var crescNecSemAporte = plAtual>0?(Math.pow(meta/plAtual,1/n)-1)*100:0;
-  // Com aporte: PL_final = PL * (1+r)^n + aporte * ((1+r)^n - 1)/r
-  // Aproximação: taxa de crescimento patrimonial necessária com aporte
-  var plComAporte = plAtual;
-  var taxaRef = crescNecSemAporte/100;
-  for(var i=0;i<n;i++) plComAporte = plComAporte*(1+taxaRef)+aporte;
-  var viavel = plComAporte >= meta * 0.95;
-
   var res = document.getElementById('sim-resultado');
+  if(n <= 0 || meta <= 0) { if(res)res.innerHTML=''; return; }
+  // Projeção com o retorno-base informado + aportes (não usa a taxa necessária)
+  var plProj = mProjetarPL(plAtual, retorno/100, aporte, n);
+  // Taxa necessária, já considerando os aportes informados (bisseção)
+  var lo = -0.99, hi = 20;
+  if (mProjetarPL(plAtual, lo, aporte, n) >= meta) hi = lo;
+  for (var k = 0; k < 200 && hi > lo; k++) {
+    var mid = (lo + hi) / 2;
+    if (mProjetarPL(plAtual, mid, aporte, n) >= meta) hi = mid; else lo = mid;
+  }
+  var taxaNec = hi * 100;
+  var status, cls, sub;
+  if (plProj >= meta) { status = '✅ Factível'; cls = 'metric-pos'; sub = 'Atinge a meta com '+fmtPct(retorno)+'/a.a. e os aportes informados'; }
+  else if (taxaNec <= M_TETO_CRESCIMENTO) { status = '⚠️ Improvável'; cls = 'metric-warn'; sub = 'Exige '+fmtPct(taxaNec)+'/a.a., acima do retorno-base de '+fmtPct(retorno)+'/a.a.'; }
+  else { status = '🔴 Inviável'; cls = 'metric-neg'; sub = 'Exige '+fmtPct(taxaNec)+'/a.a. (teto considerado: '+M_TETO_CRESCIMENTO+'%/a.a.). Aumente aportes ou o prazo'; }
   if(!res) return;
-  res.innerHTML = '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px">'
-    +'<div class="metric-card"><div class="metric-label">Crescimento anual necessário</div><div class="metric-value '+(crescNecSemAporte>30?'metric-neg':crescNecSemAporte>15?'metric-warn':'metric-pos')+'">'+fmtPct(crescNecSemAporte)+'/a.a.</div><div class="metric-sub">sem aportes externos</div></div>'
-    +'<div class="metric-card"><div class="metric-label">PL projetado em '+ano+'</div><div class="metric-value '+(viavel?'metric-pos':'metric-neg')+'">'+fmtBRL(plComAporte)+'</div><div class="metric-sub">com aporte de '+fmtBRL(aporte)+'/ano</div></div>'
-    +'<div class="metric-card"><div class="metric-label">Cenário</div><div class="metric-value '+(viavel?'metric-pos':'metric-neg')+'" style="font-size:14px">'+(viavel?'✅ Factível':'⚠️ Desafiador')+'</div><div class="metric-sub">'+(viavel?'Meta alcançável com este plano':'Revise a meta ou o prazo')+'</div></div>'
+  res.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px">'
+    +'<div class="metric-card"><div class="metric-label">Crescimento anual necessário</div><div class="metric-value '+(taxaNec>M_TETO_CRESCIMENTO?'metric-neg':taxaNec>retorno?'metric-warn':'metric-pos')+'">'+fmtPct(taxaNec)+'/a.a.</div><div class="metric-sub">com aporte de '+fmtBRL(aporte)+'/ano</div></div>'
+    +'<div class="metric-card"><div class="metric-label">PL projetado em '+ano+'</div><div class="metric-value '+(plProj>=meta?'metric-pos':'metric-neg')+'">'+fmtBRL(plProj)+'</div><div class="metric-sub">retorno-base '+fmtPct(retorno)+'/a.a. + aportes</div></div>'
+    +'<div class="metric-card"><div class="metric-label">Cenário</div><div class="metric-value '+cls+'" style="font-size:14px">'+status+'</div><div class="metric-sub">'+sub+'</div></div>'
     +'</div>';
 }
 
@@ -2955,6 +2972,8 @@ function mAplicarSimulacao() {
   if(!state.metas)state.metas={};
   state.metas.metaFinal = meta;
   state.metas.anoFinal = ano;
+  var retAplic = parseFloat(document.getElementById('sim-retorno')?.value);
+  if (!isNaN(retAplic)) state.metas.retornoBase = retAplic;
   // Sync com state.meta para o painel consolidado
   state.meta = {valor:meta, ano:ano};
   state.metas.linhaDoTempo = [];
