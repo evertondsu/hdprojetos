@@ -887,7 +887,7 @@ function renderDashboard() {
             const cls = val === null ? '' : val > 12 ? 'color-danger' : val > 8 ? 'color-warn' : 'color-success';
             return `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);">
               <span class="color-muted" style="font-size:13px">${im.nome}</span>
-              <span class="fw-600 ${cls}" style="font-size:13px;font-family:var(--mono)">${val === null ? 'Quitado' : '+' + fmtPct(val)}/a.a.'}</span>
+              <span class="fw-600 ${cls}" style="font-size:13px;font-family:var(--mono)">${val === null ? 'Quitado' : '+' + fmtPct(val) + '/a.a.'}</span>
             </div>`;
           }).join('')}
         </div>
