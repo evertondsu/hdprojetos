@@ -2797,7 +2797,12 @@ function renderMetas() {
     ? (Math.pow(mt.metaFinal/plAtual, 1/anosRestantes)-1)*100 : 0;
   // Independência financeira
   var custoAnual = (mt.custoVidaMensal||0) * 12;
-  var rendPatr = plAtual * 0.06; // 6% a.a. conservador
+  var taxaRend = mt.taxaRendimento != null ? mt.taxaRendimento : 6; // % a.a., editável em Configurar
+  var rendPatr = plAtual * taxaRend / 100; // estimativa, não é dado
+  // Renda real: entradas lançadas nos últimos 12 meses (aluguéis e receitas)
+  var hjR = getHoje(); var ini12 = new Date(hjR.getFullYear(), hjR.getMonth() - 11, 1);
+  var mesIni12 = ini12.getFullYear() + '-' + String(ini12.getMonth() + 1).padStart(2, '0');
+  var rendaReal12 = (state.lancamentos||[]).filter(function(l){return l.tipo==='entrada'&&l.mes>=mesIni12&&l.mes<=getMesAtual();}).reduce(function(s,l){return s+(l.valor||0);},0);
   var indepPct = custoAnual > 0 ? Math.min((rendPatr/custoAnual)*100,100) : 0;
 
   var c = document.getElementById('content');
@@ -2826,7 +2831,8 @@ function renderMetas() {
     +'</div>'
     +'<div class="progresso-bar" style="height:10px;margin-bottom:12px"><div class="progresso-fill" style="width:'+indepPct+'%;background:'+(indepPct>=100?'var(--success)':indepPct>=60?'var(--warning)':'var(--danger)')+'"></div></div>'
     +'<div style="font-size:12px;color:var(--text2)">'
-    +'Renda patrimonial estimada: <strong>'+fmtBRL(rendPatr)+'/ano</strong><br>'
+    +'Renda real (últimos 12 meses): <strong>'+fmtBRL(rendaReal12)+'</strong><br>'
+    +'Estimativa a '+fmtPct(taxaRend)+'/a.a. do PL: <strong>'+fmtBRL(rendPatr)+'/ano</strong> <span style="color:var(--text3)">(premissa, base do indicador)</span><br>'
     +'Custo de vida anual: <strong>'+(custoAnual>0?fmtBRL(custoAnual)+'/ano':'<button class="btn btn-ghost btn-sm" onclick="mEditarConfig()" style="padding:0;font-size:12px">Definir custo de vida →</button>')+'</strong>'
     +'</div></div>'
     +'</div>';
@@ -3051,6 +3057,7 @@ function mEditarConfig() {
   document.getElementById('modal-body').innerHTML = '<div class="form-grid">'
     +'<div class="form-group"><label>Meta de patrimônio líquido (R$)</label><input id="mc-meta" type="number" step="100000" value="'+(mt.metaFinal||'')+'" placeholder="Ex: 10000000"></div>'
     +'<div class="form-group"><label>Ano alvo</label><input id="mc-ano" type="number" value="'+(mt.anoFinal||2030)+'"></div>'
+    +'<div class="form-group"><label>Rendimento estimado do PL (% a.a.)</label><input id="mc-taxa" type="number" step="0.5" min="0" value="'+(mt.taxaRendimento!=null?mt.taxaRendimento:6)+'"><span class="form-hint">Premissa da independência financeira</span></div>'
     +'<div class="form-group form-full"><label>Custo de vida mensal estimado (R$)</label><input id="mc-custo" type="number" step="1000" value="'+(mt.custoVidaMensal||'')+'" placeholder="Ex: 50000"><span class="form-hint">Usado para calcular a independência financeira</span></div>'
     +'</div>';
   document.getElementById('modal-footer').innerHTML = '<button class="btn btn-secondary" onclick="closeModal()">Cancelar</button>'
@@ -3063,6 +3070,8 @@ function mSalvarConfig() {
   state.metas.metaFinal = parseFloat(document.getElementById('mc-meta').value)||0;
   state.metas.anoFinal = parseInt(document.getElementById('mc-ano').value)||2030;
   state.metas.custoVidaMensal = parseFloat(document.getElementById('mc-custo').value)||0;
+  var taxaCfg = parseFloat(document.getElementById('mc-taxa').value);
+  state.metas.taxaRendimento = isNaN(taxaCfg) || taxaCfg < 0 ? 6 : taxaCfg;
   state.meta = {valor:state.metas.metaFinal, ano:state.metas.anoFinal};
   if(state.metas.linhaDoTempo.length===0) gerarLinhaDoTempoAutomatica();
   save(); closeModal(); renderMetas();
