@@ -545,6 +545,21 @@ function isConstrutora(imovel) {
   return imovel.financiamento?.tipo === 'construtora';
 }
 
+// Juros compensatórios em % AO MÊS (1 = 1% a.m.; 0,04 = 0,04% a.m.). Vazio = 1% a.m.
+// Retorna a taxa decimal (0,01 para 1% a.m.). Usado só em projeções, nunca no saldo devedor.
+var JUROS_COMP_ALERTA = 0.5; // % a.m. acima do qual pedimos confirmação
+function jurosCompPct(fin) {
+  const raw = fin ? fin.jurosCompensatorios : null;
+  const v = (raw == null || raw === '') ? 1 : parseFloat(raw);
+  return isNaN(v) || v < 0 ? 0 : v;
+}
+function taxaJurosCompMensal(fin) { return jurosCompPct(fin) / 100; }
+function confirmarJurosAltos(v) {
+  if (!(v > JUROS_COMP_ALERTA)) return true;
+  return confirm('Juros compensatórios de ' + v + '% ao mês (≈ ' + fmtPct((Math.pow(1 + v / 100, 12) - 1) * 100) + ' ao ano). ' +
+    'O valor é lido em % ao mês: 1 = 1% a.m. Confirma?');
+}
+
 // Parcela mensal estimada (construtora). 0/vazio = não cadastrada: não projeta nada.
 function parcelaEstimadaConstrutora(fin) {
   const v = parseFloat(fin && fin.parcelaMensalEstimada);
@@ -597,7 +612,7 @@ function gerarAmortizacaoConstrutora(imovel) {
   const valorContrato = fin.valorContrato || imovel.precoAquisicao || 0;
   const entrada = fin.entrada || 0;
   const prazoMeses = fin.prazoMeses || 0;
-  const taxaMensal = (fin.jurosCompensatorios != null && fin.jurosCompensatorios !== '' ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
+  const taxaMensal = taxaJurosCompMensal(fin);
   const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const pagas = imovel.parcelasMensaisPagas || {};
   const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
@@ -672,7 +687,7 @@ function calcSaldoProjetadoConstrutora(imovel) {
   const fin = imovel.financiamento;
   const valorContrato = fin.valorContrato || imovel.precoAquisicao || 0;
   const entrada = fin.entrada || 0;
-  const taxaMensal = (fin.jurosCompensatorios != null && fin.jurosCompensatorios !== '' ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
+  const taxaMensal = taxaJurosCompMensal(fin);
   const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
   const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const hoje = getHoje();
@@ -1141,9 +1156,9 @@ function openModalImovel(id) {
         </select>
       </div>
       <div class="form-group hidden" id="f-jurospos-wrap">
-        <label>Juros compensatórios pós-habite-se (% a.m.)</label>
+        <label>Juros compensatórios pós-habite-se (% ao mês)</label>
         <input id="f-jurospos" placeholder="Ex: 1" value="${im?.financiamento?.jurosCompensatorios || ''}">
-        <span class="form-hint">Taxa que passa a vigorar após entrega das chaves</span>
+        <span class="form-hint">Em % ao mês: 1 = 1% a.m. (≈ 12,7% a.a.); 0,04 = 0,04% a.m. Usada só nas projeções.</span>
       </div>
 
       <div class="form-group" id="f-inicio-wrap">
@@ -1214,6 +1229,7 @@ function salvarImovel(id) {
     financiamento.dataInicio = normalizarMes(iniRaw);
     if (iniRaw && !financiamento.dataInicio) { alert('Data de início do financiamento inválida. Use mês/ano (AAAA-MM).'); return; }
   }
+  if (financiamento && financiamento.tipo === 'construtora' && !confirmarJurosAltos(financiamento.jurosCompensatorios)) return;
   const precoAq = parseFloat(document.getElementById('f-preco').value) || 0;
   const erroPreco = validarValor(precoAq, 'Preço de aquisição', { min: 0 });
   if (erroPreco) { alert(erroPreco); return; }
@@ -1362,6 +1378,7 @@ function salvarTaxaJuros(imovelId) {
   if (!im || !im.financiamento) return;
   const val = parseFloat(document.getElementById(`taxa-edit-${imovelId}`)?.value);
   if (isNaN(val) || val < 0) { alert('Informe uma taxa válida'); return; }
+  if (!confirmarJurosAltos(val)) return;
   im.financiamento.jurosCompensatorios = val;
   save();
   renderFinanciamento();
@@ -1407,11 +1424,11 @@ function renderFinanciamento() {
           <div><div class="metric-label">Índice de correção</div><div class="fw-600">${fin.indiceCorrecao||'—'}</div></div>
         </div>
         <div class="alert alert-warn" style="margin-bottom:16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-          <span>Juros compensatórios sobre saldo devedor (meses não pagos):</span>
+          <span>Juros compensatórios usados só no saldo projetado (meses não pagos):</span>
           <div style="display:flex;align-items:center;gap:6px">
             <input id="taxa-edit-${im.id}" type="number" step="0.1" min="0" value="${fin.jurosCompensatorios != null ? fin.jurosCompensatorios : 1}"
               style="width:70px;padding:4px 8px;border:1px solid var(--border2);border-radius:var(--radius-sm);font-size:13px;text-align:center">
-            <span style="font-size:13px">% a.m.</span>
+            <span style="font-size:13px">% ao mês</span>
             <button class="btn btn-secondary btn-sm" onclick="salvarTaxaJuros('${im.id}')">Salvar</button>
           </div>
         </div>`;
@@ -1532,7 +1549,7 @@ function renderFinanciamento() {
                   : `<span class="tag tag-danger" style="font-size:10px">Em atraso</span>`;
 
                 const extraCols = isConstrutora(im)
-                  ? `<td class="td-right td-mono color-danger" title="Juros compensatórios 1% a.m. projetados">${r.pago ? '—' : fmtBRL(r.jurosProjetados||0)}</td>`
+                  ? `<td class="td-right td-mono color-danger" title="Juros compensatórios projetados: ${fmtPct(jurosCompPct(fin), 2)} a.m.">${r.pago ? '—' : fmtBRL(r.jurosProjetados||0)}</td>`
                   : `<td class="td-right td-mono color-success">${fmtBRL(isPago ? (pgto.amort ?? r.amort) : r.amort)}</td>
                      <td class="td-right td-mono color-danger">${fmtBRL(isPago ? (pgto.juros ?? r.juros) : r.juros)}</td>`;
 
@@ -2023,7 +2040,7 @@ function calcularAnalise() {
     const entrada = fin?.entrada || 0;
     const valorContrato = fin?.valorContrato || im.precoAquisicao || 0;
     const prazoMeses = fin?.prazoMeses || 0;
-    const taxaMensal = (fin?.jurosCompensatorios != null ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
+    const taxaMensal = taxaJurosCompMensal(fin);
     const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
     const inicio = new Date(mesInicioImovel(im) + '-02');
     const pagas = im.parcelasMensaisPagas || {};
