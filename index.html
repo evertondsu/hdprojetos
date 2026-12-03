@@ -1251,6 +1251,17 @@ function calcSaldoAposNMeses(imovel, n) {
   return saldo;
 }
 
+// Data sugerida para o pagamento de uma parcela do mês mesKey (AAAA-MM):
+// dia 10 do mês de vencimento, sem passar de hoje. O usuário ajusta no modal.
+function dataLocalISO(d) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function dataSugeridaPagamento(mesKey) {
+  const hojeISO = dataLocalISO(getHoje());
+  const sugerida = mesKey + '-10';
+  return sugerida > hojeISO ? hojeISO : sugerida;
+}
+
 function openModalMarcarPago(imovelId, mesKey, parcelaPrev, amortPrev, jurosPrev) {
   const im = state.imoveis.find(i => i.id === imovelId);
   const construtora = im && isConstrutora(im);
@@ -1270,7 +1281,8 @@ function openModalMarcarPago(imovelId, mesKey, parcelaPrev, amortPrev, jurosPrev
       </div>
       <div class="form-group">
         <label>Data do pagamento</label>
-        <input type="date" id="mp-data" value="${getHoje().toISOString().slice(0,10)}">
+        <input type="date" id="mp-data" value="${dataSugeridaPagamento(mesKey)}">
+        <span class="form-hint">Sugerida pelo vencimento (dia 10). Ajuste para a data real.</span>
       </div>
       ${construtora ? '' : `
       <div class="form-group">
@@ -1597,6 +1609,8 @@ function salvarParcelaEspecial(imovelId) {
     descricao: esc(document.getElementById('pe-desc').value),
     pago: document.getElementById('pe-pago').value === 'true'
   });
+  const nova = im.parcelasEspeciais[im.parcelasEspeciais.length - 1];
+  if (nova.pago) nova.dataPagamento = dataSugeridaPagamento(data);
   save();
   closeModal();
   renderFinanciamento();
@@ -1606,9 +1620,41 @@ function togglePagoEspecial(imovelId, parcelaId) {
   const im = state.imoveis.find(i => i.id === imovelId);
   if (!im) return;
   const p = (im.parcelasEspeciais || []).find(p => p.id === parcelaId);
-  if (p) p.pago = !p.pago;
-  save();
-  renderFinanciamento();
+  if (!p) return;
+  if (p.pago) {
+    if (!confirm('Desfazer o registro deste pagamento?')) return;
+    p.pago = false;
+    delete p.dataPagamento;
+    save();
+    renderFinanciamento();
+    return;
+  }
+  document.getElementById('modal-title').textContent = 'Registrar pagamento — ' + (p.descricao || p.tipo) + ' (' + fmtMesKey(p.data) + ')';
+  document.getElementById('modal-body').innerHTML =
+    '<div class="form-grid">' +
+      '<div class="form-group"><label>Valor</label><div class="fw-600 text-mono">' + fmtBRL(p.valor) + '</div></div>' +
+      '<div class="form-group"><label>Data do pagamento</label><input type="date" id="pe-data-pg" value="' + dataSugeridaPagamento(p.data) + '">' +
+      '<span class="form-hint">Sugerida pelo vencimento (dia 10). Ajuste para a data real.</span></div>' +
+    '</div>';
+  document.getElementById('modal-footer').innerHTML =
+    '<button class="btn btn-secondary" onclick="closeModal()">Cancelar</button>' +
+    '<button class="btn btn-primary" id="pe-confirmar">Confirmar pagamento</button>';
+  const btn = document.getElementById('pe-confirmar');
+  btn.dataset.im = imovelId;
+  btn.dataset.pe = parcelaId;
+  btn.onclick = function() { confirmarPagoEspecial(this.dataset.im, this.dataset.pe); };
+  openModal();
+}
+
+function confirmarPagoEspecial(imovelId, parcelaId) {
+  const im = state.imoveis.find(i => i.id === imovelId);
+  const p = im && (im.parcelasEspeciais || []).find(x => x.id === parcelaId);
+  if (!p) return;
+  const data = document.getElementById('pe-data-pg').value;
+  if (!data) { alert('Informe a data do pagamento'); return; }
+  p.pago = true;
+  p.dataPagamento = data;
+  save(); closeModal(); renderFinanciamento();
 }
 
 function deletarParcelaEspecial(imovelId, parcelaId) {
