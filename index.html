@@ -812,13 +812,9 @@ function renderDashboard() {
   const pl = totalVM - totalDivida;
   const endiv = totalVM > 0 ? (totalDivida / totalVM) * 100 : 0;
 
-  const mesAtual = getMesAtual();
-  const saidasMes = (state.lancamentos || [])
-    .filter(l => l.mes === mesAtual && l.tipo === 'saida')
-    .reduce((s, l) => s + l.valor, 0);
-  const entradasMes = (state.lancamentos || [])
-    .filter(l => l.mes === mesAtual && l.tipo === 'entrada')
-    .reduce((s, l) => s + l.valor, 0);
+  const movMes = calcMovimentoImobMes(getMesAtual());
+  const saidasMes = movMes.saidasPrevistas;
+  const entradasMes = movMes.entradas;
 
   let endivColor = 'color-success';
   let endivLabel = 'Baixo';
@@ -852,9 +848,9 @@ function renderDashboard() {
 
     <div class="metrics-grid">
       <div class="metric-card">
-        <div class="metric-label">Saídas este mês</div>
+        <div class="metric-label">Saídas este mês (previsto)</div>
         <div class="metric-value metric-neg">${fmtBRL(saidasMes)}</div>
-        <div class="metric-sub">parcelas + despesas</div>
+        <div class="metric-sub">realizado: ${fmtBRL(movMes.saidasRealizadas)} · parcelas + despesas</div>
       </div>
       <div class="metric-card">
         <div class="metric-label">Entradas este mês</div>
@@ -862,7 +858,7 @@ function renderDashboard() {
         <div class="metric-sub">aluguéis e receitas</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Saldo do mês</div>
+        <div class="metric-label">Saldo do mês (previsto)</div>
         <div class="metric-value ${entradasMes - saidasMes >= 0 ? 'metric-pos' : 'metric-neg'}">${fmtBRL(entradasMes - saidasMes)}</div>
         <div class="metric-sub">resultado mensal</div>
       </div>
@@ -1700,6 +1696,22 @@ function getSaidasFinanciamentoMes(mes) {
   return auto;
 }
 
+// Movimento do Imobiliário num mês (mesma fonte para o Painel do Imobiliário e o consolidado):
+// - realizado: parcelas (mensais e especiais) marcadas como pagas + despesas manuais
+// - previsto: realizado + parcelas ainda não pagas do mês
+function calcMovimentoImobMes(mes) {
+  const auto = getSaidasFinanciamentoMes(mes);
+  const lanc = (state.lancamentos || []).filter(l => l.mes === mes);
+  const manuais = lanc.filter(l => l.tipo === 'saida').reduce((s, l) => s + (l.valor || 0), 0);
+  const pagas = auto.filter(l => l.origem === 'financiamento_pago').reduce((s, l) => s + l.valor, 0);
+  const todas = auto.reduce((s, l) => s + l.valor, 0);
+  return {
+    entradas: lanc.filter(l => l.tipo === 'entrada').reduce((s, l) => s + (l.valor || 0), 0),
+    saidasRealizadas: pagas + manuais,
+    saidasPrevistas: todas + manuais
+  };
+}
+
 function renderFluxo() {
   // Inicializa com o mês atual na primeira vez que é chamado
   if (!fluxoMesSelecionado) fluxoMesSelecionado = getMesAtual();
@@ -2471,8 +2483,9 @@ function renderHoldingDash() {
   var cx = state.caixa||{};
   var vt = state.verticais||{};
   var mes = getMesAtual();
-  var saiImob = getSaidasFinanciamentoMes(mes).reduce(function(s,l){return s+l.valor;},0);
-  var entImob = (state.lancamentos||[]).filter(function(l){return l.mes===mes&&l.tipo==='entrada';}).reduce(function(s,l){return s+l.valor;},0);
+  var movImob = calcMovimentoImobMes(mes);
+  var saiImob = movImob.saidasPrevistas;
+  var entImob = movImob.entradas;
   var verts = [
     {id:'p1',icon:'⚽',name:'Esporte & Impacto',cor:'#2563EB',ent:vt.p1?vt.p1.entradas:0,sai:vt.p1?vt.p1.saidas:0,fut:false},
     {id:'p2',icon:'🚚',name:'Food Parks',cor:'#D97706',ent:vt.p2?vt.p2.entradas:0,sai:vt.p2?vt.p2.saidas:0,fut:false},
@@ -2510,13 +2523,14 @@ function renderHoldingDash() {
   html += '</div></div>';
 
   // Fluxo
-  html += '<div class="card mb-16"><div class="card-header"><span class="card-title">📊 Fluxo consolidado — '+mLbl+'</span><span style="font-size:12px;color:var(--text3)">* Imobiliário automático · outros editáveis</span></div><div>';
+  html += '<div class="card mb-16"><div class="card-header"><span class="card-title">📊 Fluxo consolidado — '+mLbl+'</span><span style="font-size:12px;color:var(--text3)">* Imobiliário automático (saídas previstas do mês) · outros editáveis</span></div><div>';
   html += '<div class="vertical-row header"><span>Vertical</span><span style="text-align:right">Entradas</span><span style="text-align:right">Saídas</span><span style="text-align:right">Saldo</span><span style="text-align:center">Status</span><span></span></div>';
   verts.forEach(function(v) {
     var sl = v.ent-v.sai;
     var sem = v.fut?'<span class="semaforo sem-cinza">⬜ Planejamento</span>':sl>0?'<span class="semaforo sem-verde">🟢 Positivo</span>':sl<0?'<span class="semaforo sem-vermelho">🔴 Negativo</span>':'<span class="semaforo sem-amarelo">🟡 Neutro</span>';
     var btn = v.auto?'<span style="font-size:10px;color:var(--text3)">auto</span>':'<button class="btn btn-ghost btn-sm" data-vt="'+v.id+'" onclick="hEdVertical(this)">✏</button>';
-    html += '<div class="vertical-row"><div class="vertical-name"><div class="vertical-dot" style="background:'+v.cor+'"></div><span>'+v.icon+' '+v.name+'</span></div>'
+    var subImob = v.auto ? '<div style="font-size:11px;color:var(--text3)">saídas previstas · realizado '+fmtBRL(movImob.saidasRealizadas)+'</div>' : '';
+    html += '<div class="vertical-row"><div class="vertical-name"><div class="vertical-dot" style="background:'+v.cor+'"></div><span>'+v.icon+' '+v.name+subImob+'</span></div>'
       +'<div style="text-align:right;font-family:var(--mono);font-size:13px;color:var(--success)">'+fmtBRL(v.ent)+'</div>'
       +'<div style="text-align:right;font-family:var(--mono);font-size:13px;color:var(--danger)">'+fmtBRL(v.sai)+'</div>'
       +'<div style="text-align:right;font-family:var(--mono);font-size:13px;font-weight:600;color:'+(sl>=0?'var(--success)':'var(--danger)')+'">'+fmtBRL(sl)+'</div>'
