@@ -2865,9 +2865,12 @@ function renderMetas() {
       +'<th style="width:80px"></th>'
       +'</tr></thead><tbody>';
 
+    // PL real exibido: o ano corrente sempre lê o PL atual (não o valor gravado na geração)
+    function plRealLinha(r) { return r.ano === anoAtual ? plAtual : r.plReal; }
     lt.forEach(function(row, i) {
-      var gap = row.plReal != null ? row.plReal - row.metaPL : null;
-      var prevPL = i > 0 ? (lt[i-1].plReal || lt[i-1].metaPL) : plAtual;
+      var plRealRow = plRealLinha(row);
+      var gap = plRealRow != null ? plRealRow - row.metaPL : null;
+      var prevPL = i > 0 ? (plRealLinha(lt[i-1]) || lt[i-1].metaPL) : plAtual;
       var crescNec = prevPL > 0 ? ((row.metaPL - prevPL) / prevPL) * 100 : 0;
       var isAtual = row.ano === anoAtual;
       var isFuturo = row.ano > anoAtual;
@@ -2878,6 +2881,8 @@ function renderMetas() {
         +'<td class="td-right td-mono">'
         +(isFuturo
           ? '<span style="color:var(--text3)">—</span>'
+          : isAtual
+          ? '<span title="PL atual calculado (atualiza sozinho)" style="color:'+(gap>=0?'var(--success)':'var(--danger)')+'">'+fmtBRL(plRealRow)+'</span>'
           : '<span id="mt-real-'+row.ano+'" onclick="mEditarCelula('+row.ano+',\'plReal\')" style="cursor:pointer;text-decoration:underline dotted;color:'+(row.plReal!=null?(gap>=0?'var(--success)':'var(--danger)'):'var(--text3)')+'">'+( row.plReal!=null?fmtBRL(row.plReal):'Registrar')+'</span>')
         +'</td>'
         +'<td class="td-right td-mono">'+(gap!=null?'<span style="color:'+(gap>=0?'var(--success)':'var(--danger)')+'">'+( gap>=0?'+':'')+fmtBRL(gap)+'</span>':'<span style="color:var(--text3)">—</span>')+'</td>'
