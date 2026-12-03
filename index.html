@@ -752,6 +752,13 @@ function calcValorizacaoMinima(imovel, anos) {
   return (Math.pow(custo / vm, 1 / anos) - 1) * 100;
 }
 
+// Texto único da valorização mínima (cards, lista do Painel e Análise)
+function textoValorizacaoMinima(val) {
+  if (val === null || val === undefined || isNaN(val)) return '—';
+  if (val <= 0) return '0%/a.a. (já cobre o custo)';
+  return '+' + fmtPct(val) + '/a.a.';
+}
+
 function calcPatrimonioLiquido() {
   return state.imoveis.reduce((s, im) => {
     const vm = im.valorMercado || im.precoAquisicao || 0;
@@ -887,7 +894,7 @@ function renderDashboard() {
             const cls = val === null ? '' : val > 12 ? 'color-danger' : val > 8 ? 'color-warn' : 'color-success';
             return `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);">
               <span class="color-muted" style="font-size:13px">${im.nome}</span>
-              <span class="fw-600 ${cls}" style="font-size:13px;font-family:var(--mono)">${val === null ? 'Quitado' : '+' + fmtPct(val) + '/a.a.'}</span>
+              <span class="fw-600 ${cls}" style="font-size:13px;font-family:var(--mono)">${textoValorizacaoMinima(val)}</span>
             </div>`;
           }).join('')}
         </div>
@@ -991,7 +998,7 @@ function renderCardImovel(im) {
     </div>` : ''}
     <div style="display:flex;justify-content:space-between;font-size:12px;padding-top:8px;border-top:1px solid var(--border)">
       <span class="color-muted" title="Entrada + parcelas pagas + despesas. Custo do investimento (contrato + despesas): ${fmtBRL(calcCustoInvestimento(im))}">Desembolsado: <strong>${fmtBRL(custo)}</strong></span>
-      <span class="color-muted">Val. mín. (5a): <strong class="${val5 && val5 > 12 ? 'color-danger' : val5 && val5 > 8 ? 'color-warn' : 'color-success'}">${val5 !== null ? '+' + fmtPct(val5) + '/a.a.' : 'Quitado'}</strong></span>
+      <span class="color-muted">Val. mín. (5a): <strong class="${val5 && val5 > 12 ? 'color-danger' : val5 && val5 > 8 ? 'color-warn' : 'color-success'}">${textoValorizacaoMinima(val5)}</strong></span>
     </div>
     <button class="btn btn-ghost btn-sm" style="width:100%;justify-content:center" onclick="showImoveisPage('financiamento');filterImovel='${im.id}'">Ver financiamento →</button>
   </div>`;
@@ -1942,7 +1949,7 @@ function calcularAnalise() {
   const lucro = receitaLiquida - custoTotal;
   const roi = custoTotal > 0 ? (lucro / custoTotal) * 100 : 0;
   const roiAnual = anosInvestidos > 0 ? (Math.pow(1 + roi / 100, 1 / anosInvestidos) - 1) * 100 : 0;
-  const valMin = custoTotal > 0 && vm > 0 ? (Math.pow(custoTotal / vm, 1 / anosInvestidos) - 1) * 100 : null;
+  const valMin = calcValorizacaoMinima(im, anos);
 
   // Comparação CDI: quanto renderia o custo total aplicado no CDI pelo mesmo período
   const rendimentoCDI = custoTotal * (Math.pow(1 + cdiAnual / 100, anosInvestidos) - 1);
@@ -2014,13 +2021,13 @@ function calcularAnalise() {
           <div>
             <div class="metric-label">Valorização mínima para ponto de equilíbrio</div>
             <div class="metric-value ${valMin !== null && valMin > 12 ? 'metric-neg' : valMin !== null && valMin > 8 ? 'metric-warn' : 'metric-pos'}">
-              ${valMin !== null ? (valMin < 0 ? '0%/a.a. (já lucrativo)' : '+' + fmtPct(valMin) + '/a.a.') : '—'}
+              ${textoValorizacaoMinima(valMin)}
             </div>
-            <div class="metric-sub">abaixo disso o investimento dá prejuízo</div>
+            <div class="metric-sub">para o valor de mercado cobrir o custo do investimento (${fmtBRL(calcCustoInvestimento(im))}) em ${anos} ano${anos > 1 ? 's' : ''}</div>
           </div>
           <div class="${valorAnual >= (valMin || 0) ? 'alert alert-info' : 'alert alert-warn'}" style="margin-bottom:0">
             ${valMin !== null && valMin <= 0
-              ? `Mesmo sem valorização, o investimento já é lucrativo.`
+              ? `O valor de mercado atual já cobre o custo do investimento.`
               : valorAnual >= (valMin || 0)
               ? `Com ${valorAnual}%/a.a., o investimento é lucrativo.`
               : `Com ${valorAnual}%/a.a., precisa de pelo menos ${fmtPct(valMin||0)}/a.a. para empatar.`}
