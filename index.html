@@ -499,10 +499,28 @@ function validarValor(val, campo, opts = {}) {
   if (val > max) return `${campo} parece muito alto — verifique`;
   return null;
 }
+// Normaliza datas de mês para AAAA-MM. Aceita AAAA-MM, AAAA-MM-DD, DD/MM/AAAA e MM/AAAA.
+// Retorna '' se não reconhecer. Só converte na leitura; não altera o dado gravado.
+function normalizarMes(v) {
+  const s = String(v == null ? '' : v).trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})(-\d{1,2})?$/);
+  if (m) return m[1] + '-' + m[2].padStart(2, '0');
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (m) return m[3] + '-' + m[2].padStart(2, '0');
+  m = s.match(/^(\d{1,2})\/(\d{4})$/);
+  if (m) return m[2] + '-' + m[1].padStart(2, '0');
+  return '';
+}
+// Mês de início do imóvel: início do financiamento, senão data de aquisição, senão mês atual
+function mesInicioImovel(imovel) {
+  return normalizarMes(imovel && imovel.financiamento && imovel.financiamento.dataInicio)
+    || normalizarMes(imovel && imovel.dataAquisicao) || getMesAtual();
+}
 function fmtDate(d) {
-  if (!d) return '—';
-  const [y, m] = d.split('-');
-  return `${m}/${y}`;
+  const n = normalizarMes(d);
+  if (!n) return '—';
+  const [y, m] = n.split('-');
+  return m + '/' + y;
 }
 // Sem dia de vencimento cadastrado, uma parcela só está em atraso a partir do
 // mês seguinte ao do vencimento. mesKey no formato AAAA-MM.
@@ -580,7 +598,7 @@ function gerarAmortizacaoConstrutora(imovel) {
   const entrada = fin.entrada || 0;
   const prazoMeses = fin.prazoMeses || 0;
   const taxaMensal = (fin.jurosCompensatorios != null && fin.jurosCompensatorios !== '' ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
-  const inicio = new Date((fin.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const pagas = imovel.parcelasMensaisPagas || {};
   const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
 
@@ -623,7 +641,7 @@ function calcSaldoAtual(imovel) {
   if (!imovel.financiamento) return 0;
   if (isConstrutora(imovel)) return calcSaldoAtualConstrutora(imovel);
   const rows = gerarAmortizacao(imovel);
-  const inicio = new Date((imovel.financiamento?.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const hoje = getHoje();
   const pagas = imovel.parcelasMensaisPagas || {};
   let saldo = imovel.financiamento?.saldoDevedor || 0;
@@ -656,7 +674,7 @@ function calcSaldoProjetadoConstrutora(imovel) {
   const entrada = fin.entrada || 0;
   const taxaMensal = (fin.jurosCompensatorios != null && fin.jurosCompensatorios !== '' ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
   const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
-  const inicio = new Date((fin.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const hoje = getHoje();
   const pagas = imovel.parcelasMensaisPagas || {};
   const prazoMeses = fin.prazoMeses || 0;
@@ -704,7 +722,7 @@ function calcTotalPagoConstrutora(imovel) {
 function calcTotalJurosPagos(imovel, ateData) {
   if (isConstrutora(imovel)) return { totalJuros: 0, totalParcelas: calcTotalPagoConstrutora(imovel) };
   const rows = gerarAmortizacao(imovel);
-  const inicio = new Date(imovel.financiamento?.dataInicio || imovel.dataAquisicao);
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const ate = new Date(ateData || getHoje());
   let totalJuros = 0, totalParcelas = 0;
   rows.forEach((r, i) => {
@@ -717,7 +735,7 @@ function calcTotalJurosPagos(imovel, ateData) {
 // Retorna parcelas mensais para o fluxo de caixa (pagas e projetadas)
 function getParcelasMensaisFluxo(imovel) {
   const rows = gerarAmortizacao(imovel);
-  const inicio = new Date((imovel.financiamento?.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const pagas = imovel.parcelasMensaisPagas || {};
   return rows.map((r, i) => {
     const d = new Date(inicio); d.setMonth(d.getMonth() + i);
@@ -1041,7 +1059,7 @@ function openModalImovel(id) {
       </div>
       <div class="form-group">
         <label>Data de aquisição</label>
-        <input type="month" id="f-data" value="${im?.dataAquisicao || ''}">
+        <input type="month" id="f-data" value="${normalizarMes(im?.dataAquisicao)}">
       </div>
       <div class="form-group">
         <label>Preço de aquisição (R$)</label>
@@ -1130,7 +1148,7 @@ function openModalImovel(id) {
 
       <div class="form-group" id="f-inicio-wrap">
         <label>Data de início do financiamento</label>
-        <input type="month" id="f-inicio" value="${im?.financiamento?.dataInicio || ''}">
+        <input type="month" id="f-inicio" value="${normalizarMes(im?.financiamento?.dataInicio)}">
       </div>
     </div>
   `;
@@ -1188,6 +1206,14 @@ function salvarImovel(id) {
       dataInicio: document.getElementById('f-inicio').value,
     };
   }
+  const dataAqRaw = document.getElementById('f-data').value;
+  const dataAq = normalizarMes(dataAqRaw);
+  if (dataAqRaw && !dataAq) { alert('Data de aquisição inválida. Use mês/ano (AAAA-MM).'); return; }
+  if (financiamento) {
+    const iniRaw = financiamento.dataInicio;
+    financiamento.dataInicio = normalizarMes(iniRaw);
+    if (iniRaw && !financiamento.dataInicio) { alert('Data de início do financiamento inválida. Use mês/ano (AAAA-MM).'); return; }
+  }
   const precoAq = parseFloat(document.getElementById('f-preco').value) || 0;
   const erroPreco = validarValor(precoAq, 'Preço de aquisição', { min: 0 });
   if (erroPreco) { alert(erroPreco); return; }
@@ -1196,7 +1222,7 @@ function salvarImovel(id) {
     nome: esc(nome),
     empreendimento: esc(document.getElementById('f-empreendimento').value),
     tipo: document.getElementById('f-tipo').value,
-    dataAquisicao: document.getElementById('f-data').value,
+    dataAquisicao: dataAq,
     precoAquisicao: precoAq,
     valorMercado: parseFloat(document.getElementById('f-vm').value) || 0,
     obs: document.getElementById('f-obs').value,
@@ -1240,7 +1266,7 @@ function calcSaldoAposNMeses(imovel, n) {
     return saldo;
   }
   const rows = gerarAmortizacao(imovel);
-  const inicio = new Date((imovel.financiamento?.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
+  const inicio = new Date(mesInicioImovel(imovel) + '-02');
   const pagas = imovel.parcelasMensaisPagas || {};
   let saldo = imovel.financiamento?.saldoDevedor || 0;
   for (let i = 0; i < Math.min(n, rows.length); i++) {
@@ -1473,7 +1499,7 @@ function renderFinanciamento() {
           </tr></thead>
           <tbody>
             ${(() => {
-              const inicio = new Date((fin.dataInicio || im.dataAquisicao || getMesAtual()) + '-02');
+              const inicio = new Date(mesInicioImovel(im) + '-02');
               const mesesComEspecial = {};
               especiais.forEach(p => { mesesComEspecial[p.data] = p; });
               const mesesNomes = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
@@ -1936,7 +1962,7 @@ function calcularAnalise() {
   const mesVenda = `${dataVenda.getFullYear()}-${String(dataVenda.getMonth()+1).padStart(2,'0')}`;
 
   // Data de início do investimento
-  const dataInicio = new Date((fin?.dataInicio || im.dataAquisicao || getMesAtual()) + '-02');
+  const dataInicio = new Date(mesInicioImovel(im) + '-02');
   const mesesInvestidos = Math.round((dataVenda - dataInicio) / (1000 * 60 * 60 * 24 * 30.44));
   const anosInvestidos = mesesInvestidos / 12;
 
@@ -1948,7 +1974,7 @@ function calcularAnalise() {
     const prazoMeses = fin?.prazoMeses || 0;
     const taxaMensal = (fin?.jurosCompensatorios != null ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
     const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
-    const inicio = new Date((fin?.dataInicio || im.dataAquisicao || getMesAtual()) + '-02');
+    const inicio = new Date(mesInicioImovel(im) + '-02');
     const pagas = im.parcelasMensaisPagas || {};
 
     // Mensais: só até o prazo do contrato OU data de venda (o que vier primeiro)
@@ -2002,7 +2028,7 @@ function calcularAnalise() {
     const { totalJuros: tj } = calcTotalJurosPagos(im, dataVenda.toISOString());
     totalJuros = tj;
     const amort = gerarAmortizacao(im);
-    const inicio = new Date((fin?.dataInicio || im.dataAquisicao || getMesAtual()) + '-02');
+    const inicio = new Date(mesInicioImovel(im) + '-02');
     let saldo = fin?.saldoDevedor || 0;
     amort.forEach((r, i) => {
       const d = new Date(inicio); d.setMonth(d.getMonth() + i);
@@ -2577,7 +2603,7 @@ function renderHoldingDash() {
   state.imoveis.forEach(function(im) {
     if(!im.financiamento) return;
     var rows = gerarAmortizacao(im);
-    var inicio = new Date((im.financiamento.dataInicio||im.dataAquisicao||getMesAtual())+'-02');
+    var inicio = new Date(mesInicioImovel(im)+'-02');
     var pagas = im.parcelasMensaisPagas||{};
     if(isConstrutora(im)&&!parcelaEstimadaConstrutora(im.financiamento)) alertas.push({icon:'🟡',txt:'Parcela mensal não cadastrada: '+im.nome,sub:'Informe a estimativa de parcela para projetar o fluxo'});
     rows.forEach(function(r,i) {
