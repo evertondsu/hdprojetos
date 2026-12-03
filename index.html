@@ -617,10 +617,19 @@ function calcSaldoAtual(imovel) {
   return saldo;
 }
 
-// Saldo atual: recalcula do zero, mês a mês, até hoje
-// - Meses pagos: abate valor real do boleto + especiais pagas
-// - Meses não pagos mas já vencidos: aplica juros + desconta estimativa
+// Saldo devedor real (usado no PL, endividamento, metas e alertas):
+// contrato - entrada - parcelas mensais pagas - parcelas especiais pagas.
+// Parcelas não pagas NUNCA abatem o saldo.
 function calcSaldoAtualConstrutora(imovel) {
+  const fin = imovel.financiamento;
+  const valorContrato = fin.valorContrato || imovel.precoAquisicao || 0;
+  return Math.max(0, valorContrato - calcTotalPagoConstrutora(imovel));
+}
+
+// Saldo projetado até o mês atual (apenas informativo, nunca entra no PL):
+// - Meses pagos: abate valor real do boleto + especiais pagas
+// - Meses não pagos já vencidos: aplica juros + desconta estimativa, como se tivessem sido pagos
+function calcSaldoProjetadoConstrutora(imovel) {
   const fin = imovel.financiamento;
   const valorContrato = fin.valorContrato || imovel.precoAquisicao || 0;
   const entrada = fin.entrada || 0;
@@ -1308,10 +1317,11 @@ function renderFinanciamento() {
       const totalEspeciaisPagos = (im.parcelasEspeciais||[]).filter(p=>p.pago).reduce((s,p)=>s+p.valor,0);
       const pctPago = valorContrato > 0 ? (totalPago/valorContrato)*100 : 0;
       resumoCards = `
-        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;margin-bottom:20px">
           <div><div class="metric-label">Valor do contrato</div><div class="fw-600 text-mono">${fmtBRL(valorContrato)}</div></div>
           <div><div class="metric-label">Total pago</div><div class="fw-600 text-mono color-success">${fmtBRL(totalPago)} <span style="font-size:11px;color:var(--text3)">(${fmtPct(pctPago)})</span></div></div>
-          <div><div class="metric-label">Saldo restante (c/ juros proj.)</div><div class="fw-600 text-mono color-danger">${fmtBRL(saldoHoje)}</div></div>
+          <div><div class="metric-label">Saldo devedor (contrato − pago)</div><div class="fw-600 text-mono color-danger">${fmtBRL(saldoHoje)}</div></div>
+          <div><div class="metric-label">Saldo projetado (c/ juros e estimativas)</div><div class="fw-600 text-mono" title="Supõe que as parcelas vencidas e não lançadas foram pagas pela estimativa. Não entra no PL.">${fmtBRL(calcSaldoProjetadoConstrutora(im))}</div></div>
           <div><div class="metric-label">Prazo total</div><div class="fw-600 text-mono">${fin.prazoMeses} meses</div></div>
           <div><div class="metric-label">Entrada</div><div class="fw-600 text-mono">${fmtBRL(fin.entrada||0)}</div></div>
           <div><div class="metric-label">Parcelas mensais pagas</div><div class="fw-600 text-mono">${fmtBRL(totalMensaisPagos)}</div></div>
@@ -1405,7 +1415,7 @@ function renderFinanciamento() {
             <th class="td-right">Parcela especial</th>
             <th class="td-right">Total do mês</th>
             ${isConstrutora(im) ? '<th class="td-right">Juros proj.</th>' : '<th class="td-right">Amortização</th><th class="td-right">Juros</th>'}
-            <th class="td-right">Saldo restante</th>
+            <th class="td-right">Saldo projetado</th>
             <th>Status</th>
             <th>Ação</th>
           </tr></thead>
