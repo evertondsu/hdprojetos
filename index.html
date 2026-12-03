@@ -512,6 +512,12 @@ function isConstrutora(imovel) {
   return imovel.financiamento?.tipo === 'construtora';
 }
 
+// Parcela mensal estimada (construtora). 0/vazio = não cadastrada: não projeta nada.
+function parcelaEstimadaConstrutora(fin) {
+  const v = parseFloat(fin && fin.parcelaMensalEstimada);
+  return v > 0 ? v : 0;
+}
+
 function calcParcelaSAC(saldo, taxaMensal, prazoMeses) {
   const amort = saldo / prazoMeses;
   const juros = saldo * taxaMensal;
@@ -561,7 +567,7 @@ function gerarAmortizacaoConstrutora(imovel) {
   const taxaMensal = (fin.jurosCompensatorios != null && fin.jurosCompensatorios !== '' ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
   const inicio = new Date((fin.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
   const pagas = imovel.parcelasMensaisPagas || {};
-  const parcelaProjEstimada = fin.parcelaMensalEstimada || (valorContrato / Math.max(prazoMeses, 1));
+  const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
 
   // Mapa de especiais por mês
   const especiaisPorMes = {};
@@ -634,7 +640,7 @@ function calcSaldoProjetadoConstrutora(imovel) {
   const valorContrato = fin.valorContrato || imovel.precoAquisicao || 0;
   const entrada = fin.entrada || 0;
   const taxaMensal = (fin.jurosCompensatorios != null && fin.jurosCompensatorios !== '' ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
-  const parcelaProjEstimada = fin.parcelaMensalEstimada || (valorContrato / Math.max(fin.prazoMeses || 1, 1));
+  const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
   const inicio = new Date((fin.dataInicio || imovel.dataAquisicao || getMesAtual()) + '-02');
   const hoje = getHoje();
   const pagas = imovel.parcelasMensaisPagas || {};
@@ -1587,7 +1593,7 @@ function getSaidasFinanciamentoMes(mes) {
     if (!im.financiamento) return;
     const parcelas = getParcelasMensaisFluxo(im);
     const p = parcelas.find(x => x.mes === mes);
-    if (p) {
+    if (p && (p.pago || p.parcela > 0)) {
       auto.push({
         id: `fin_mensal_${im.id}_${mes}`,
         tipo: 'saida', mes,
@@ -1842,7 +1848,7 @@ function calcularAnalise() {
     const valorContrato = fin?.valorContrato || im.precoAquisicao || 0;
     const prazoMeses = fin?.prazoMeses || 0;
     const taxaMensal = (fin?.jurosCompensatorios != null ? parseFloat(fin.jurosCompensatorios) : 1) / 100;
-    const parcelaProjEstimada = fin?.parcelaMensalEstimada || (valorContrato / Math.max(prazoMeses, 1));
+    const parcelaProjEstimada = parcelaEstimadaConstrutora(fin);
     const inicio = new Date((fin?.dataInicio || im.dataAquisicao || getMesAtual()) + '-02');
     const pagas = im.parcelasMensaisPagas || {};
 
@@ -2473,10 +2479,11 @@ function renderHoldingDash() {
     var rows = gerarAmortizacao(im);
     var inicio = new Date((im.financiamento.dataInicio||im.dataAquisicao||getMesAtual())+'-02');
     var pagas = im.parcelasMensaisPagas||{};
+    if(isConstrutora(im)&&!parcelaEstimadaConstrutora(im.financiamento)) alertas.push({icon:'🟡',txt:'Parcela mensal não cadastrada: '+im.nome,sub:'Informe a estimativa de parcela para projetar o fluxo'});
     rows.forEach(function(r,i) {
       var d = new Date(inicio); d.setMonth(d.getMonth()+i);
       var mk = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
-      if(d<hjA&&!pagas[mk]) {
+      if(d<hjA&&!pagas[mk]&&r.parcela>0) {
         var diff = Math.floor((hjA-d)/(1000*60*60*24));
         if(diff>30) alertas.push({icon:'🔴',txt:'Parcela em atraso: '+im.nome,sub:'Mês '+mk+' — '+diff+' dias'});
       }
@@ -2568,7 +2575,7 @@ function gerarProximosCompromissos() {
     state.imoveis.forEach(function(im) {
       if(!im.financiamento) return;
       var ps = getParcelasMensaisFluxo(im); var p = ps.find(function(x){return x.mes===mk;});
-      if(p&&!p.pago) itens.push({dataFmt:lbl,titulo:'Parcela mensal — '+im.nome,sub:im.empreendimento||im.tipo||'',valor:p.parcela,ordem:mk});
+      if(p&&!p.pago&&p.parcela>0) itens.push({dataFmt:lbl,titulo:'Parcela mensal — '+im.nome,sub:im.empreendimento||im.tipo||'',valor:p.parcela,ordem:mk});
       (im.parcelasEspeciais||[]).filter(function(pe){return pe.data===mk&&!pe.pago;}).forEach(function(pe){
         itens.push({dataFmt:lbl,titulo:(pe.descricao||pe.tipo)+' — '+im.nome,sub:'Parcela especial',valor:pe.valor,ordem:mk});
       });
