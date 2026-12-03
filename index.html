@@ -1943,6 +1943,57 @@ function renderAnalise() {
   if(typeof _holdingView !== 'undefined' && !_holdingView) setTimeout(function(){ injectImoveisTabBar('analise'); }, 0);
 }
 
+// ─── Fluxo datado do investimento (Análise) ───
+function mesIndex(mk) { const p = String(mk).split('-'); return parseInt(p[0]) * 12 + parseInt(p[1]) - 1; }
+function somarMeses(mk, n) { const i = mesIndex(mk) + n; return Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0'); }
+
+// Desembolsos do imóvel com o mês de cada um, até o mês da venda.
+// Construtora: entrada + mensais (pagas pelo valor real, futuras pela estimativa) + especiais + despesas.
+// Banco: entrada + parcelas (pagas pelo valor real, futuras pela tabela) + despesas.
+// Sem financiamento: preço de aquisição + despesas.
+function montarFluxoInvestimento(im, mesVenda) {
+  const fin = im.financiamento;
+  const itens = [];
+  const add = (mes, valor, grupo) => { if (valor > 0 && mes && mes <= mesVenda) itens.push({ mes, valor, grupo }); };
+  const mesIni = mesInicioImovel(im);
+  if (!fin) {
+    add(mesIni, im.precoAquisicao || 0, 'Preço de aquisição');
+  } else {
+    add(mesIni, fin.entrada || 0, 'Entrada');
+    const pagas = im.parcelasMensaisPagas || {};
+    if (isConstrutora(im)) {
+      const est = parcelaEstimadaConstrutora(fin);
+      for (let i = 0; i < (fin.prazoMeses || 0); i++) {
+        const mk = somarMeses(mesIni, i);
+        add(mk, pagas[mk] ? pagas[mk].valorPago : est, 'Parcelas mensais');
+      }
+      (im.parcelasEspeciais || []).forEach(p => add(normalizarMes(p.data), p.valor, 'Parcelas especiais'));
+    } else {
+      gerarAmortizacao(im).forEach((r, i) => {
+        const mk = somarMeses(mesIni, i);
+        add(mk, pagas[mk] ? pagas[mk].valorPago : r.parcela, 'Parcelas ao banco');
+      });
+    }
+  }
+  (state.lancamentos || []).filter(l => l.imovelId === im.id && l.tipo === 'saida')
+    .forEach(l => add(normalizarMes(l.mes), l.valor || 0, 'Despesas lançadas'));
+  return itens;
+}
+
+// TIR anual (%) de fluxos mensais [{mes, v}] (v < 0 saída, v > 0 entrada). null se não houver solução.
+function calcTIRAnual(fluxos) {
+  if (!fluxos.length) return null;
+  const t0 = Math.min.apply(null, fluxos.map(f => mesIndex(f.mes)));
+  const vpl = r => fluxos.reduce((s, f) => s + f.v / Math.pow(1 + r, mesIndex(f.mes) - t0), 0);
+  let lo = -0.99, hi = 1;
+  if (vpl(lo) * vpl(hi) > 0) return null;
+  for (let k = 0; k < 200; k++) {
+    const mid = (lo + hi) / 2;
+    if (vpl(lo) * vpl(mid) <= 0) hi = mid; else lo = mid;
+  }
+  return (Math.pow(1 + (lo + hi) / 2, 12) - 1) * 100;
+}
+
 function calcularAnalise() {
   const imId = document.getElementById('an-imovel')?.value;
   const anos = parseInt(document.getElementById('an-anos')?.value) || 5;
@@ -1961,9 +2012,9 @@ function calcularAnalise() {
   dataVenda.setFullYear(dataVenda.getFullYear() + anos);
   const mesVenda = `${dataVenda.getFullYear()}-${String(dataVenda.getMonth()+1).padStart(2,'0')}`;
 
-  // Data de início do investimento
-  const dataInicio = new Date(mesInicioImovel(im) + '-02');
-  const mesesInvestidos = Math.round((dataVenda - dataInicio) / (1000 * 60 * 60 * 24 * 30.44));
+  // Venda em N anos contados a partir de hoje. O investimento começa no início do contrato/aquisição.
+  const mesInicioInv = mesInicioImovel(im);
+  const mesesInvestidos = Math.max(0, mesIndex(mesVenda) - mesIndex(mesInicioInv));
   const anosInvestidos = mesesInvestidos / 12;
 
   let custoTotal = 0, saldoNaVenda = 0, totalJuros = 0, detalheCusto = [];
@@ -2047,10 +2098,18 @@ function calcularAnalise() {
     ];
   }
 
+  // Custo = soma dos desembolsos datados até a venda (mesma base do ROI anualizado e do CDI)
+  const fluxoInv = montarFluxoInvestimento(im, mesVenda);
+  custoTotal = fluxoInv.reduce((s, f) => s + f.valor, 0);
+  const grupos = {};
+  fluxoInv.forEach(f => { if (!grupos[f.grupo]) grupos[f.grupo] = { valor: 0, n: 0 }; grupos[f.grupo].valor += f.valor; grupos[f.grupo].n++; });
+  detalheCusto = Object.keys(grupos).map(g => ({ label: g + (grupos[g].n > 1 ? ' (' + grupos[g].n + ')' : ''), valor: grupos[g].valor }));
+
   const receitaLiquida = valorFuturo - saldoNaVenda;
   const lucro = receitaLiquida - custoTotal;
   const roi = custoTotal > 0 ? (lucro / custoTotal) * 100 : 0;
-  const roiAnual = anosInvestidos > 0 ? (Math.pow(1 + roi / 100, 1 / anosInvestidos) - 1) * 100 : 0;
+  // ROI anualizado = TIR dos desembolsos datados contra a receita líquida na venda
+  const roiAnual = calcTIRAnual(fluxoInv.map(f => ({ mes: f.mes, v: -f.valor })).concat([{ mes: mesVenda, v: receitaLiquida }]));
   const valMin = calcValorizacaoMinima(im, anos);
 
   // Comparação CDI: quanto renderia o custo total aplicado no CDI pelo mesmo período
@@ -2062,9 +2121,9 @@ function calcularAnalise() {
   if (!res) return;
   res.innerHTML = `
     <div style="background:var(--surface2);border-radius:var(--radius);padding:12px 16px;margin-bottom:16px;display:flex;gap:24px;flex-wrap:wrap;font-size:13px">
-      <span>📅 Início do investimento: <strong>${dataInicio.toLocaleDateString('pt-BR',{month:'short',year:'numeric'})}</strong></span>
+      <span>📅 Início do investimento: <strong>${fmtMesKey(mesInicioInv)}</strong></span>
       <span>📅 Data de venda projetada: <strong>${dataVenda.toLocaleDateString('pt-BR',{month:'short',year:'numeric'})}</strong></span>
-      <span>⏱ Tempo total investido: <strong>${Math.floor(anosInvestidos)} anos e ${Math.round((anosInvestidos % 1) * 12)} meses (${mesesInvestidos} meses)</strong></span>
+      <span>⏱ Venda em <strong>${anos} ano${anos > 1 ? 's' : ''} a partir de hoje</strong> · investimento total de <strong>${Math.floor(mesesInvestidos / 12)} anos e ${mesesInvestidos % 12} meses (${mesesInvestidos} meses)</strong> desde o início</span>
     </div>
 
     <div class="two-col" style="margin-bottom:16px">
@@ -2115,10 +2174,10 @@ function calcularAnalise() {
             </div>
             <div>
               <div class="metric-label">ROI anualizado</div>
-              <div class="metric-value ${roiAnual >= 0 ? 'metric-pos' : 'metric-neg'}" style="font-size:20px">${fmtPct(roiAnual)}/a.a.</div>
+              <div class="metric-value ${roiAnual >= 0 ? 'metric-pos' : 'metric-neg'}" style="font-size:20px">${roiAnual == null ? '—' : fmtPct(roiAnual) + '/a.a.'}</div>
             </div>
           </div>
-          ${!isConstrutora(im) ? `<div><div class="metric-label">Total de juros pagos ao banco</div><div class="metric-value metric-neg">${fmtBRL(totalJuros)}</div></div>` : ''}
+          ${fin && !isConstrutora(im) ? `<div><div class="metric-label">Total de juros pagos ao banco</div><div class="metric-value metric-neg">${fmtBRL(totalJuros)}</div></div>` : ''}
           <div class="divider"></div>
           <div>
             <div class="metric-label">Valorização mínima para ponto de equilíbrio</div>
